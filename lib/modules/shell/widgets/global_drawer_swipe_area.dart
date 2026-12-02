@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:go_router/go_router.dart';
@@ -551,7 +552,7 @@ class _GlobalDrawerTokens {
       EdgeInsets.only(left: size(left), top: size(top), right: size(right), bottom: size(bottom));
 }
 
-class _GlobalDrawerAccountHeader extends StatelessWidget {
+class _GlobalDrawerAccountHeader extends StatefulWidget {
   final dynamic user;
   final String server;
   final Object? authInfo;
@@ -567,18 +568,25 @@ class _GlobalDrawerAccountHeader extends StatelessWidget {
   });
 
   @override
+  State<_GlobalDrawerAccountHeader> createState() => _GlobalDrawerAccountHeaderState();
+}
+
+class _GlobalDrawerAccountHeaderState extends State<_GlobalDrawerAccountHeader> {
+  bool _showAuthInfo = true;
+
+  @override
   Widget build(BuildContext context) {
     final tokens = _GlobalDrawerTokens.of(context);
     final theme = tokens.theme;
     final cs = tokens.cs;
-    final username = _userName(user);
-    final authEmail = _authInfoEmail(authInfo, user);
-    final authTime = _authInfoTime(authInfo);
-    final displayName = _maskSidebarValue(username, privacy, empty: '未登录用户');
-    final displayServer = _maskSidebarValue(server, privacy);
-    final displayAuthEmail = _maskSidebarValue(authEmail, privacy);
-    final displayAuthTime = _maskSidebarValue(authTime, privacy);
-    final initial = privacy
+    final username = _userName(widget.user);
+    final authEmail = _authInfoEmail(widget.authInfo, widget.user);
+    final authTime = _authInfoTime(widget.authInfo);
+    final displayName = _maskSidebarValue(username, widget.privacy, empty: '未登录用户');
+    final displayServer = _maskSidebarValue(widget.server, widget.privacy);
+    final displayAuthEmail = _maskSidebarValue(authEmail, widget.privacy);
+    final displayAuthTime = _maskSidebarValue(authTime, widget.privacy);
+    final initial = widget.privacy
         ? '*'
         : username.isNotEmpty
         ? username.characters.first.toUpperCase()
@@ -588,52 +596,65 @@ class _GlobalDrawerAccountHeader extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Avatar(initials: initial, size: tokens.size(40), backgroundColor: cs.primary),
-            SizedBox(width: tokens.size(11)),
-            Expanded(
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _showAuthInfo = !_showAuthInfo),
+          child: Row(
+            children: [
+              Avatar(initials: initial, size: tokens.size(40), backgroundColor: cs.primary),
+              SizedBox(width: tokens.size(11)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.typography.base.copyWith(color: cs.foreground, fontWeight: FontWeight.w800),
+                    ),
+                    SizedBox(height: tokens.size(3)),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () async {
+                        await Clipboard.setData(ClipboardData(text: widget.server));
+                        Toast.success('服务器地址已复制');
+                      },
+                      child: Text(
+                        displayServer,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.typography.small.copyWith(color: cs.mutedForeground),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.trailing != null) ...[SizedBox(width: tokens.size(6)), widget.trailing!],
+            ],
+          ),
+        ),
+        if (_showAuthInfo) ...[
+          SizedBox(height: tokens.size(13)),
+          SizedBox(
+            width: double.infinity,
+            child: Container(
+              padding: tokens.edgeOnly(left: 10, top: 10, right: 10, bottom: 10),
+              decoration: BoxDecoration(
+                color: cs.muted.withValues(alpha: 0.22),
+                border: Border.all(color: cs.border.withValues(alpha: 0.56)),
+                borderRadius: BorderRadius.circular(theme.radiusMd),
+              ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.typography.base.copyWith(color: cs.foreground, fontWeight: FontWeight.w800),
-                  ),
-                  SizedBox(height: tokens.size(3)),
-                  Text(
-                    displayServer,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.typography.small.copyWith(color: cs.mutedForeground),
-                  ),
+                  _GlobalDrawerAuthLine(icon: LucideIcons.mail, label: '授权邮箱', value: displayAuthEmail),
+                  SizedBox(height: tokens.size(7)),
+                  _GlobalDrawerAuthLine(icon: LucideIcons.calendarClock, label: '授权时间', value: displayAuthTime),
                 ],
               ),
             ),
-            if (trailing != null) ...[SizedBox(width: tokens.size(6)), trailing!],
-          ],
-        ),
-        SizedBox(height: tokens.size(13)),
-        SizedBox(
-          width: double.infinity,
-          child: Container(
-            padding: tokens.edgeOnly(left: 10, top: 10, right: 10, bottom: 10),
-            decoration: BoxDecoration(
-              color: cs.muted.withValues(alpha: 0.22),
-              border: Border.all(color: cs.border.withValues(alpha: 0.56)),
-              borderRadius: BorderRadius.circular(theme.radiusMd),
-            ),
-            child: Column(
-              children: [
-                _GlobalDrawerAuthLine(icon: LucideIcons.mail, label: '授权邮箱', value: displayAuthEmail),
-                SizedBox(height: tokens.size(7)),
-                _GlobalDrawerAuthLine(icon: LucideIcons.calendarClock, label: '授权时间', value: displayAuthTime),
-              ],
-            ),
           ),
-        ),
+        ],
       ],
     );
   }
@@ -788,7 +809,7 @@ String _normalizeAuthKey(String value) {
 
 String _formatAuthInfoTime(dynamic value) {
   if (value == null) return '';
-  if (value is DateTime) return formatDateTimeMinute(value.toLocal());
+  if (value is DateTime) return formatDateOnly(value.toLocal());
   if (value is num) return _formatAuthTimestamp(value);
 
   final text = value.toString().trim();
@@ -797,17 +818,17 @@ String _formatAuthInfoTime(dynamic value) {
   if (numeric != null) return _formatAuthTimestamp(numeric);
 
   final parsed = parseFlexibleLocalDateTime(text);
-  return parsed == null ? text : formatDateTimeMinute(parsed);
+  return parsed == null ? text : formatDateOnly(parsed);
 }
 
 String _formatAuthTimestamp(num value) {
   final timestamp = value.toInt();
   if (timestamp <= 0) return '';
   if (timestamp > 100000000000) {
-    return formatDateTimeMinute(DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal());
+    return formatDateOnly(DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal());
   }
   if (timestamp > 1000000000) {
-    return formatDateTimeMinute(DateTime.fromMillisecondsSinceEpoch(timestamp * 1000).toLocal());
+    return formatDateOnly(DateTime.fromMillisecondsSinceEpoch(timestamp * 1000).toLocal());
   }
   return timestamp.toString();
 }
