@@ -617,6 +617,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Delete :FLTEnableImpeller" "$MACOS_PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :FLTEnableImpeller bool false" "$MACOS_PLIST"
           echo "FLTEnableImpeller=$( /usr/libexec/PlistBuddy -c 'Print :FLTEnableImpeller' "$MACOS_PLIST" )"
+          # 修改 Info.plist 会使 ad-hoc 签名失效（启动即 SIGILL），必须重签名
+          codesign --force --deep --sign - build/macos/Build/Products/Release/harvest.app
+          codesign --verify --deep --strict build/macos/Build/Products/Release/harvest.app
+          echo "codesign 校验通过"
           brew install create-dmg
           create-dmg \
             --volname $FILE_NAME \
