@@ -86,6 +86,7 @@ class API {
   static const String DOWNLOADER_TEST = "/api/option/downloaders/test/";
   static const String DOWNLOADER_TAGS = "/api/option/downloaders/tags/";
   static const String DOWNLOADER_TRACKER_REPLACE = "/api/option/downloaders/trackers/replace/";
+  static const String DOWNLOADER_TRACKER_REPLACE_DOMAIN = "/api/option/downloaders/trackers/replace-domain";
   static const String DOWNLOADER_SET_TAGS = "/api/option/downloaders/tags/set/";
   static const String DOWNLOADER_CATEGORY = "/api/option/downloaders/category/";
   static const String DOWNLOADER_SET_CATEGORY = "/api/option/downloaders/category/set/";

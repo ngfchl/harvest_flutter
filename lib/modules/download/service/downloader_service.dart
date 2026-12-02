@@ -1,5 +1,6 @@
 import 'package:harvest/core/http/api.dart';
 import 'package:harvest/core/http/http.dart';
+import 'package:harvest/core/http/http_error.dart';
 import 'package:harvest/core/utils/utils.dart';
 
 import '../../../core/http/hooks.dart';
@@ -212,6 +213,32 @@ class DownloaderService {
       'torrent_hashes': torrentHashes,
       'new_tracker': newTracker,
     });
+  }
+
+  /// 批量替换 Tracker 域名——提交异步任务,接口立即返回。
+  ///
+  /// [downloaderIds] 为空时作用于全部下载器。后台异步执行(种子多时耗时 1~2 分钟),
+  /// 完成后由通知渠道推送逐下载器明细,前端无需长超时。
+  /// 返回 data:`task_id` + `background`。
+  static Future<Map<String, dynamic>> replaceTrackerDomain({
+    required String oldDomain,
+    required String newDomain,
+    List<int>? downloaderIds,
+  }) async {
+    final payload = <String, dynamic>{
+      'old_domain': oldDomain,
+      'new_domain': newDomain,
+    };
+    if (downloaderIds != null && downloaderIds.isNotEmpty) {
+      payload['downloader_ids'] = downloaderIds;
+    }
+    final data = await Http.put<Map>(
+      API.DOWNLOADER_TRACKER_REPLACE_DOMAIN,
+      data: payload,
+      // 失败由调用方面板自行展示,抑制全局 toast 避免重复提示
+      headers: const {noToastHeader: '1'},
+    );
+    return data == null ? const {} : Map<String, dynamic>.from(data);
   }
 
   /// 推送种子到下载器
