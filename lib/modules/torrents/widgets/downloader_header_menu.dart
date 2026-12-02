@@ -26,6 +26,7 @@ class DownloaderHeaderMenu extends StatelessWidget {
   final VoidCallback? onTagManagement;
   final VoidCallback? onSpeedLimitSettings;
   final VoidCallback? onReplaceTrackers;
+  final VoidCallback? onReplaceTrackerDomain;
 
   const DownloaderHeaderMenu({
     super.key,
@@ -41,6 +42,7 @@ class DownloaderHeaderMenu extends StatelessWidget {
     required this.onTagManagement,
     required this.onSpeedLimitSettings,
     this.onReplaceTrackers,
+    this.onReplaceTrackerDomain,
   });
 
   @override
@@ -54,6 +56,7 @@ class DownloaderHeaderMenu extends StatelessWidget {
       HeaderMenuAction('reannounce', Icons.campaign_outlined, '重新汇报当前列表', currentCount > 0 ? onReannounce : null),
       HeaderMenuAction('recheck', Icons.fact_check_outlined, '重新校验当前列表', currentCount > 0 ? onRecheck : null),
       HeaderMenuAction('speed', LucideIcons.gauge, '限速设置', downloader != null ? onSpeedLimitSettings : null),
+      HeaderMenuAction('replace-domain', LucideIcons.globe, '批量替换 Tracker 域名', onReplaceTrackerDomain),
       if (isQb) ...[
         HeaderMenuAction('category', LucideIcons.tags, '分类管理', downloader != null ? onCategoryManagement : null),
         HeaderMenuAction('tag', LucideIcons.tag, '标签管理', downloader != null ? onTagManagement : null),

@@ -17,6 +17,7 @@ import 'provider/downloader_speed_provider.dart';
 import 'widgets/downloader_card.dart';
 import 'widgets/downloader_editor_dialog.dart';
 import 'widgets/downloader_speed_setting.dart';
+import 'widgets/tracker_domain_replace_sheet.dart';
 
 class DownloaderPage extends ConsumerStatefulWidget {
   const DownloaderPage({super.key});
@@ -198,6 +199,12 @@ class _DownloaderPageState extends ConsumerState<DownloaderPage> {
                 onTap: () => _showEditor(),
                 icon: shadcn.LucideIcons.plus,
                 tooltip: '添加下载器',
+                color: cs.mutedForeground,
+              ),
+              StatusBarIconButton(
+                onTap: () => showTrackerDomainReplaceSheet(context),
+                icon: shadcn.LucideIcons.replace,
+                tooltip: '替换 Tracker 域名',
                 color: cs.mutedForeground,
               ),
             ],

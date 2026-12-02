@@ -8,6 +8,7 @@ import 'package:harvest/modules/download/model/downloader.dart';
 import 'package:harvest/modules/download/provider/downloader_provider.dart' as download_providers;
 import 'package:harvest/modules/download/provider/downloader_speed_provider.dart';
 import 'package:harvest/modules/download/service/downloader_service.dart';
+import 'package:harvest/modules/download/widgets/tracker_domain_replace_sheet.dart';
 import 'package:harvest/modules/download/widgets/qb_category_tag_manager.dart';
 import 'package:harvest/modules/download/widgets/qb_settings_dialog.dart';
 import 'package:harvest/modules/download/widgets/tr_settings_dialog.dart';
@@ -165,6 +166,8 @@ class _TorrentListPageState extends ConsumerState<TorrentListPage> with TorrentL
                           onReplaceTrackers: currentDownloaderType == DownloaderType.qbittorrent
                               ? () => _showTrackerReplaceDialogForDownloader(context, ref, _currentDownloaderId)
                               : null,
+                          onReplaceTrackerDomain: () =>
+                              showTrackerDomainReplaceSheet(context, fixedDownloaderId: _currentDownloaderId),
                         ),
                       ),
                     ),
