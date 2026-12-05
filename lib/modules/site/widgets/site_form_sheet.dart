@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:harvest/core/utils/utils.dart';
 import 'package:harvest/widgets/app_dialog.dart';
@@ -561,21 +562,21 @@ class _SiteFormSheetState extends ConsumerState<SiteFormSheet> {
                 ]),
                 const SizedBox(height: 12),
                 _formSection(context, '用户信息', [
-                  _formField('用户ID', _userIdCtrl),
-                  _formField('用户名', _usernameCtrl),
-                  _formField('邮箱', _emailCtrl),
-                  _formField('Passkey', _passkeyCtrl),
-                  _formField('Authkey', _authkeyCtrl),
+                  _formField('用户ID', _userIdCtrl, actions: true),
+                  _formField('用户名', _usernameCtrl, actions: true),
+                  _formField('邮箱', _emailCtrl, actions: true),
+                  _formField('Passkey', _passkeyCtrl, actions: true),
+                  _formField('Authkey', _authkeyCtrl, actions: true),
                 ]),
                 const SizedBox(height: 12),
                 _formSection(context, '账号信息', [
-                  _formField('Cookie', _cookieCtrl, maxLines: 3),
-                  _formField('LocalStorage', _localStorageCtrl, maxLines: 3),
-                  _formField('User Agent', _uaCtrl),
+                  _formField('Cookie', _cookieCtrl, maxLines: 3, actions: true),
+                  _formField('LocalStorage', _localStorageCtrl, maxLines: 3, actions: true),
+                  _formField('User Agent', _uaCtrl, actions: true),
                 ]),
                 const SizedBox(height: 12),
                 _formSection(context, '连接设置', [
-                  _formField('代理', _proxyCtrl, hint: 'http://ip:port'),
+                  _formField('代理', _proxyCtrl, hint: 'http://ip:port', actions: true),
                   _mirrorEditor(context, configUrls),
                 ]),
                 const SizedBox(height: 12),
@@ -693,13 +694,33 @@ class _SiteFormSheetState extends ConsumerState<SiteFormSheet> {
     );
   }
 
-  Widget _formField(String label, TextEditingController controller, {String? hint, int maxLines = 1}) {
+  Widget _formField(String label, TextEditingController controller, {String? hint, int maxLines = 1, bool actions = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          label,
-          style: TextStyle(fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.foreground),
+        Row(
+          children: [
+            Text(
+              label,
+              style: TextStyle(fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.foreground),
+            ),
+            const Spacer(),
+            if (actions) ...[
+              IconButton.ghost(
+                onPressed: () async {
+                  final text = controller.text.trim();
+                  if (text.isEmpty) return;
+                  await Clipboard.setData(ClipboardData(text: controller.text));
+                  Toast.success('已复制$label');
+                },
+                icon: Icon(LucideIcons.copy, size: 13, color: Theme.of(context).colorScheme.mutedForeground),
+              ),
+              IconButton.ghost(
+                onPressed: () => controller.clear(),
+                icon: Icon(LucideIcons.x, size: 13, color: Theme.of(context).colorScheme.mutedForeground),
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 8),
         ShadTextField(
