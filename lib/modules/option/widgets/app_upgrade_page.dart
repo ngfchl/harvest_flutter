@@ -2164,9 +2164,19 @@ class _ColoredIconActionButton extends StatelessWidget {
 
 String _formatAppVersion(PackageInfo info) {
   final version = info.version.trim().split('+').first.trim();
-  final build = info.buildNumber.trim();
+  final build = _normalizeAndroidBuildNumber(info.buildNumber.trim());
   if (build.isEmpty) return version.isEmpty ? '-' : version;
   return '${version.isEmpty ? '-' : version}+$build';
+}
+
+/// Android `--split-per-abi` 打包时 versionCode 会带 ABI 前缀（如 arm64: 2*1000+303），
+/// 还原为基础 build 号
+String _normalizeAndroidBuildNumber(String build) {
+  if (!kIsWeb && Platform.isAndroid) {
+    final value = int.tryParse(build);
+    if (value != null && value >= 1000) return (value % 1000).toString();
+  }
+  return build;
 }
 
 Future<String> _detectCurrentMacosArch() async {
