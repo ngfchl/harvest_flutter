@@ -69,6 +69,7 @@ class SiteFilterState extends ChangeNotifier {
   bool _sortAscending = true;
   final Set<String> _selectedTags = {};
   final Set<String> _selectedSiteTypes = {};
+  final Set<String> _selectedSiteStructures = {};
   String? _selectedUsername;
   String? _selectedEmail;
   String _siteNameQuery = '';
@@ -90,6 +91,8 @@ class SiteFilterState extends ChangeNotifier {
 
   Set<String> get selectedSiteTypes => _selectedSiteTypes;
 
+  Set<String> get selectedSiteStructures => _selectedSiteStructures;
+
   String? get selectedUsername => _selectedUsername;
 
   String? get selectedEmail => _selectedEmail;
@@ -102,6 +105,7 @@ class SiteFilterState extends ChangeNotifier {
       _condition != _defaultCondition ||
       _selectedTags.isNotEmpty ||
       _selectedSiteTypes.isNotEmpty ||
+      _selectedSiteStructures.isNotEmpty ||
       _selectedUsername != null ||
       _selectedEmail != null ||
       _sortField != _defaultSortField ||
@@ -202,6 +206,19 @@ class SiteFilterState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleSiteStructure(String structure) {
+    _selectedSiteStructures.contains(structure)
+        ? _selectedSiteStructures.remove(structure)
+        : _selectedSiteStructures.add(structure);
+    notifyListeners();
+  }
+
+  void clearSiteStructures() {
+    if (_selectedSiteStructures.isEmpty) return;
+    _selectedSiteStructures.clear();
+    notifyListeners();
+  }
+
   void setUsername(String username) {
     final normalized = _normalizeIdentity(username);
     if (normalized.isEmpty) return;
@@ -254,6 +271,7 @@ class SiteFilterState extends ChangeNotifier {
     _sortAscending = _defaultSortAscending(_sortField);
     _selectedTags.clear();
     _selectedSiteTypes.clear();
+    _selectedSiteStructures.clear();
     _selectedUsername = null;
     _selectedEmail = null;
     _siteNameQuery = '';

@@ -33,6 +33,16 @@ final availableSiteTypesProvider = Provider.autoDispose<List<String>>((ref) {
     ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 });
 
+final availableSiteStructuresProvider = Provider.autoDispose<List<String>>((ref) {
+  final configs = ref.watch(websiteListProvider).value ?? [];
+  return configs
+      .map((config) => config.structure.trim())
+      .where((structure) => structure.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+});
+
 final availableSiteUsernamesProvider = Provider.autoDispose<List<String>>((
   ref,
 ) {
@@ -62,6 +72,7 @@ List<SiteInfo> _applyFilter(
   final condition = filter.condition;
   final query = filter.siteNameQuery.toLowerCase();
   final selectedSiteTypes = filter.selectedSiteTypes;
+  final selectedSiteStructures = filter.selectedSiteStructures;
   final selectedUsername = filter.selectedUsername;
   final selectedEmail = filter.selectedEmail;
 
@@ -70,6 +81,7 @@ List<SiteInfo> _applyFilter(
       condition == FilterCondition.all &&
       filter.selectedTags.isEmpty &&
       selectedSiteTypes.isEmpty &&
+      selectedSiteStructures.isEmpty &&
       selectedUsername == null &&
       selectedEmail == null &&
       query.isEmpty) {
@@ -97,6 +109,12 @@ List<SiteInfo> _applyFilter(
       if (selectedSiteTypes.isNotEmpty) {
         final siteType = _siteConfigFor(configs, s.site)?.type.trim();
         if (siteType == null || !selectedSiteTypes.contains(siteType)) {
+          return false;
+        }
+      }
+      if (selectedSiteStructures.isNotEmpty) {
+        final structure = _siteConfigFor(configs, s.site)?.structure.trim();
+        if (structure == null || !selectedSiteStructures.contains(structure)) {
           return false;
         }
       }

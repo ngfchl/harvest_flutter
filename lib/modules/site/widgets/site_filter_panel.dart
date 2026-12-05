@@ -18,6 +18,7 @@ class SiteFilterPanel extends ConsumerWidget {
     final filter = ref.watch(siteFilterStateProvider);
     final tags = ref.watch(availableTagsProvider);
     final siteTypes = ref.watch(availableSiteTypesProvider);
+    final siteStructures = ref.watch(availableSiteStructuresProvider);
     final usernames = ref.watch(availableSiteUsernamesProvider);
     final emails = ref.watch(availableSiteEmailsProvider);
     final theme = Theme.of(context);
@@ -195,6 +196,35 @@ class SiteFilterPanel extends ConsumerWidget {
                       active: filter.selectedSiteTypes.contains(type),
                       showCheck: true,
                       onTap: () => filter.toggleSiteType(type),
+                    );
+                  }),
+                ],
+              ),
+            ),
+
+          // ── 站点架构 ──
+          if (siteStructures.isNotEmpty)
+            _section(
+              context,
+              '站点架构',
+              Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  _chip(
+                    context,
+                    label: '全部',
+                    active: filter.selectedSiteStructures.isEmpty,
+                    showCheck: true,
+                    onTap: filter.clearSiteStructures,
+                  ),
+                  ...siteStructures.map((structure) {
+                    return _chip(
+                      context,
+                      label: structure,
+                      active: filter.selectedSiteStructures.contains(structure),
+                      showCheck: true,
+                      onTap: () => filter.toggleSiteStructure(structure),
                     );
                   }),
                 ],
