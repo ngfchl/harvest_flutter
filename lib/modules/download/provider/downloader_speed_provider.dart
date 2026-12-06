@@ -112,6 +112,11 @@ class DownloaderSpeedNotifier
   Timer? _autoStopTimer;
   Timer? _countdownTimer;
   final Map<String, bool> _alternativeSpeedOverrides = {};
+  // 节流：速度帧可能远密于 1 秒，state 高频更新会引发全 APP 重建风暴。
+  // 1 秒内合并多帧，到点补发最新数据。
+  DateTime _lastSpeedUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _speedFlushTimer;
+  Map<String, DownloaderSpeedData>? _pendingSpeed;
 
   DownloaderSpeedNotifier(this.ref) : super({}) {
     // 监听暂停状态
@@ -286,7 +291,29 @@ class DownloaderSpeedNotifier
     _subscription = stream.listen(
       (data) {
         if (!mounted) return;
-        state = {...state, ..._applyAlternativeSpeedOverrides(data)};
+        final applied = _applyAlternativeSpeedOverrides(data);
+        final elapsed = DateTime.now().difference(_lastSpeedUpdate);
+        if (elapsed >= const Duration(seconds: 1)) {
+          _speedFlushTimer?.cancel();
+          _speedFlushTimer = null;
+          _pendingSpeed = null;
+          _lastSpeedUpdate = DateTime.now();
+          state = {...state, ...applied};
+          return;
+        }
+        // 帧间隔过密时先合并，1 秒内最多刷新一次 state，避免全 APP 高频重建
+        _pendingSpeed = {...?_pendingSpeed, ...applied};
+        _speedFlushTimer ??= Timer(
+          const Duration(seconds: 1) - elapsed,
+          () {
+            _speedFlushTimer = null;
+            if (!mounted) return;
+            final pending = _pendingSpeed;
+            _pendingSpeed = null;
+            _lastSpeedUpdate = DateTime.now();
+            if (pending != null) state = {...state, ...pending};
+          },
+        );
       },
       onError: (e) {
         debugPrint('[Speed] error: $e');
@@ -340,6 +367,9 @@ class DownloaderSpeedNotifier
     _service?.disconnect();
     _autoStopTimer?.cancel();
     _countdownTimer?.cancel();
+    _speedFlushTimer?.cancel();
+    _speedFlushTimer = null;
+    _pendingSpeed = null;
     if (!mounted) return;
     ref.read(speedRemainingProvider.notifier).state = 0;
     debugPrint('[Speed] paused');
@@ -359,6 +389,8 @@ class DownloaderSpeedNotifier
     _service?.disconnect();
     _autoStopTimer?.cancel();
     _countdownTimer?.cancel();
+    _speedFlushTimer?.cancel();
+    _pendingSpeed = null;
     super.dispose();
   }
 }

@@ -569,65 +569,44 @@ final filteredTorrentsProvider = Provider.autoDispose
       final result = filtered.toList();
 
       // ── 排序 ──
-      result.sort((a, b) {
-        final cmp = switch (sort) {
-          TorrentSort.queuePosition => a.queuePosition.compareTo(
-            b.queuePosition,
-          ),
-          TorrentSort.name => a.name.toLowerCase().compareTo(
-            b.name.toLowerCase(),
-          ),
-          TorrentSort.selectedSize => a.sizeWhenDone.compareTo(b.sizeWhenDone),
-          TorrentSort.totalSize => _torrentTotalSize(
-            a,
-          ).compareTo(_torrentTotalSize(b)),
-          TorrentSort.progress => a.percentDone.compareTo(b.percentDone),
-          TorrentSort.status => a.status.compareTo(b.status),
-          TorrentSort.seeds => a.peersGettingFromUs.compareTo(
-            b.peersGettingFromUs,
-          ),
-          TorrentSort.peers => a.peersSendingToUs.compareTo(b.peersSendingToUs),
-          TorrentSort.downloadSpeed => a.rateDownload.compareTo(b.rateDownload),
-          TorrentSort.uploadSpeed => a.rateUpload.compareTo(b.rateUpload),
-          TorrentSort.eta => _torrentEtaSeconds(
-            a,
-          ).compareTo(_torrentEtaSeconds(b)),
-          TorrentSort.ratio => a.uploadRatio.compareTo(b.uploadRatio),
-          TorrentSort.category => _torrentCategorySortText(
-            a,
-          ).compareTo(_torrentCategorySortText(b)),
-          TorrentSort.tags =>
-            a.labels
-                .join(', ')
-                .toLowerCase()
-                .compareTo(b.labels.join(', ').toLowerCase()),
-          TorrentSort.addedDate => a.addedDate.compareTo(b.addedDate),
-          TorrentSort.completedDate => a.doneDate.compareTo(b.doneDate),
-          TorrentSort.tracker => _torrentTrackerSortText(
-            a,
-          ).compareTo(_torrentTrackerSortText(b)),
-          TorrentSort.speedLimit => _torrentSpeedLimitSortValue(
-            a,
-          ).compareTo(_torrentSpeedLimitSortValue(b)),
-          TorrentSort.downloaded => a.downloadedEver.compareTo(
-            b.downloadedEver,
-          ),
-          TorrentSort.uploaded => a.uploadedEver.compareTo(b.uploadedEver),
-          TorrentSort.sessionTransfer => 0,
-          TorrentSort.savePath => a.downloadDir.toLowerCase().compareTo(
-            b.downloadDir.toLowerCase(),
-          ),
-          TorrentSort.ratioLimit => a.seedRatioLimit.compareTo(
-            b.seedRatioLimit,
-          ),
-          TorrentSort.lastSeenComplete => 0,
-          TorrentSort.activityDate => a.activityDate.compareTo(b.activityDate),
-        };
+      // 排序键预计算：每个种子只计算一次键值，再按键排序，
+      // 避免比较器内反复构造字符串/换算导致大列表排序开销过高
+      Comparable sortKey(Torrent t) => switch (sort) {
+        TorrentSort.queuePosition => t.queuePosition,
+        TorrentSort.name => t.name.toLowerCase(),
+        TorrentSort.selectedSize => t.sizeWhenDone,
+        TorrentSort.totalSize => _torrentTotalSize(t),
+        TorrentSort.progress => t.percentDone,
+        TorrentSort.status => t.status,
+        TorrentSort.seeds => t.peersGettingFromUs,
+        TorrentSort.peers => t.peersSendingToUs,
+        TorrentSort.downloadSpeed => t.rateDownload,
+        TorrentSort.uploadSpeed => t.rateUpload,
+        TorrentSort.eta => _torrentEtaSeconds(t),
+        TorrentSort.ratio => t.uploadRatio,
+        TorrentSort.category => _torrentCategorySortText(t),
+        TorrentSort.tags => t.labels.join(', ').toLowerCase(),
+        TorrentSort.addedDate => t.addedDate,
+        TorrentSort.completedDate => t.doneDate,
+        TorrentSort.tracker => _torrentTrackerSortText(t),
+        TorrentSort.speedLimit => _torrentSpeedLimitSortValue(t),
+        TorrentSort.downloaded => t.downloadedEver,
+        TorrentSort.uploaded => t.uploadedEver,
+        TorrentSort.sessionTransfer => 0,
+        TorrentSort.savePath => t.downloadDir.toLowerCase(),
+        TorrentSort.ratioLimit => t.seedRatioLimit,
+        TorrentSort.lastSeenComplete => 0,
+        TorrentSort.activityDate => t.activityDate,
+      };
+
+      final keyed = [for (final t in result) (t, sortKey(t))];
+      keyed.sort((a, b) {
+        final cmp = a.$2.compareTo(b.$2);
         if (cmp != 0) return asc ? cmp : -cmp;
-        return _compareTorrentIdentity(a, b);
+        return _compareTorrentIdentity(a.$1, b.$1);
       });
 
-      return List<Torrent>.unmodifiable(result);
+      return List<Torrent>.unmodifiable(keyed.map((e) => e.$1));
     });
 
 int _torrentTotalSize(Torrent torrent) {

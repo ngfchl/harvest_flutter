@@ -67,7 +67,7 @@ class _SpeedSparklineState extends ConsumerState<SpeedSparkline> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final chart = CustomPaint(
-      painter: _SpeedSparklinePainter(samples: List.of(_samples)),
+      painter: _SpeedSparklinePainter(samples: _samples),
       child: SizedBox(width: widget.width, height: widget.height),
     );
     return Tooltip(
@@ -148,5 +148,10 @@ class _SpeedSparklinePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SpeedSparklinePainter oldDelegate) => true;
+  bool shouldRepaint(_SpeedSparklinePainter oldDelegate) {
+    // 仅在样本数或最新采样值变化时复绘，避免父级重建带来的无效重绘
+    if (oldDelegate.samples.length != samples.length) return true;
+    if (samples.isEmpty) return false;
+    return oldDelegate.samples.last != samples.last;
+  }
 }
