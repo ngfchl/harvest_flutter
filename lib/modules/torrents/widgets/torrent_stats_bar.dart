@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:harvest/core/utils/ui/responsive.dart';
 import 'package:harvest/modules/download/model/downloader.dart';
+import 'package:harvest/modules/download/model/downloader_speed.dart';
 import 'package:harvest/modules/download/provider/downloader_speed_provider.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
@@ -45,18 +46,12 @@ class StatsBar extends ConsumerWidget {
   }
 }
 
-List<Widget> buildTorrentStatsBarItems({
-  required BuildContext context,
-  required WidgetRef ref,
-  required int downloaderId,
+/// 从速度 WS 数据中解析指定下载器的实时信息（id / wsKey 双重匹配）
+DownloaderInfo? resolveDownloaderLiveInfo(
+  Map<String, DownloaderSpeedData> speedMap,
+  int downloaderId, {
   Downloader? downloader,
-  VoidCallback? onOpenSpeedSettings,
 }) {
-  final cs = Theme.of(context).colorScheme;
-  final data = ref.watch(torrentListProvider(downloaderId)).value;
-  final status = data?.status;
-  final speedMap = ref.watch(downloaderSpeedProvider);
-
   var liveInfo = speedMap['$downloaderId']?.info;
   if (liveInfo == null) {
     final id = downloaderId.toString().toLowerCase();
@@ -70,6 +65,22 @@ List<Widget> buildTorrentStatsBarItems({
       }
     }
   }
+  return liveInfo;
+}
+
+List<Widget> buildTorrentStatsBarItems({
+  required BuildContext context,
+  required WidgetRef ref,
+  required int downloaderId,
+  Downloader? downloader,
+  VoidCallback? onOpenSpeedSettings,
+}) {
+  final cs = Theme.of(context).colorScheme;
+  final data = ref.watch(torrentListProvider(downloaderId)).value;
+  final status = data?.status;
+  final speedMap = ref.watch(downloaderSpeedProvider);
+
+  final liveInfo = resolveDownloaderLiveInfo(speedMap, downloaderId, downloader: downloader);
 
   if (status == null && liveInfo == null && data == null) return const [];
 

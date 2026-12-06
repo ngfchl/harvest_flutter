@@ -11,6 +11,7 @@ import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../model/torrent_model.dart';
 import '../provider/downloader_provider.dart';
+import 'speed_sparkline.dart';
 import 'torrent_list_status.dart';
 import 'torrent_stats_bar.dart';
 
@@ -47,7 +48,7 @@ class TorrentRefreshBar extends ConsumerWidget {
     final min = remaining ~/ 60;
     final sec = remaining % 60;
     final countdown = '$min:${sec.toString().padLeft(2, '0')}';
-    final liveInfo = _resolveLiveInfo(speedMap);
+    final liveInfo = resolveDownloaderLiveInfo(speedMap, downloaderId, downloader: downloader);
     final downloadSpeed = liveInfo?.downloadSpeed ?? 0;
     final uploadSpeed = liveInfo?.uploadSpeed ?? 0;
     final freeSpace = _resolveFreeSpace(liveInfo, prefs);
@@ -126,6 +127,10 @@ class TorrentRefreshBar extends ConsumerWidget {
                   ),
           ),
           SizedBox(width: compactLayout ? 6 : 8),
+          if (!compactLayout) ...[
+            SpeedSparkline(downloaderId: downloaderId, downloader: downloader),
+            SizedBox(width: 8),
+          ],
           StatusBarIconButton(
             onTap: onRefresh,
             icon: LucideIcons.refreshCw,
@@ -157,23 +162,6 @@ class TorrentRefreshBar extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  DownloaderInfo? _resolveLiveInfo(Map<String, DownloaderSpeedData> speedMap) {
-    var liveInfo = speedMap['$downloaderId']?.info;
-    if (liveInfo == null) {
-      final id = downloaderId.toString().toLowerCase();
-      final wsKey = downloader?.wsKey.toLowerCase();
-      for (final entry in speedMap.entries) {
-        final key = entry.key.toLowerCase();
-        final dataId = entry.value.downloaderId.toLowerCase();
-        if (key == id || dataId == id || (wsKey != null && (key == wsKey || dataId == wsKey))) {
-          liveInfo = entry.value.info;
-          break;
-        }
-      }
-    }
-    return liveInfo;
   }
 
   int _resolveFreeSpace(DownloaderInfo? liveInfo, Map<String, dynamic>? prefs) {
