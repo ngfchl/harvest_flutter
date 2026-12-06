@@ -1,4 +1,3 @@
-import 'package:harvest/widgets/shadcn_compat.dart';
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +13,7 @@ import 'package:shadcn_flutter/shadcn_flutter.dart';
 import 'package:shadcn_flutter_material/shadcn_flutter_material.dart';
 
 import '../model/torrent_model.dart';
+import '../model/torrent_site_matcher.dart';
 import '../provider/downloader_provider.dart';
 import '../provider/torrent_control_provider.dart';
 import 'desktop_dialogs.dart';
@@ -81,6 +81,54 @@ class _DesktopTorrentSidebarState extends ConsumerState<DesktopTorrentSidebar> {
   static const double _collapsedSectionHeight = 38;
   final Map<String, double> _sectionWeights = {'status': 1.25, 'error': 0.9, 'category': 1, 'tag': 1, 'site': 1};
 
+  // 计数缓存：仅在种子列表或站点匹配器实例变化时重算，
+  // 避免页面级 setState（如点击选中种子）时对全部种子重复计数造成卡顿
+  List<Torrent>? _countsTorrents;
+  TorrentSiteMatcher? _countsMatcher;
+  Map<DesktopTorrentStatusFilter, int> _statusCounts = const {};
+  Map<String, int> _categoryCounts = const {};
+  Map<String, int> _tagCounts = const {};
+  Map<String, int> _siteCounts = const {};
+  Map<String, int> _errorCounts = const {};
+  List<Torrent> _cleanableErrorTorrents = const [];
+
+  void _refreshCounts(List<Torrent> torrents, TorrentSiteMatcher matcher) {
+    if (identical(torrents, _countsTorrents) && identical(matcher, _countsMatcher)) return;
+    _countsTorrents = torrents;
+    _countsMatcher = matcher;
+
+    final statusCounts = desktopStatusCounts(torrents);
+    final categoryCounts = <String, int>{};
+    final tagCounts = <String, int>{};
+    final siteCounts = <String, int>{};
+    final errorCounts = <String, int>{};
+    final cleanable = <Torrent>[];
+    for (final torrent in torrents) {
+      for (final label in torrentCategoryFilterLabels(torrent)) {
+        categoryCounts[label] = (categoryCounts[label] ?? 0) + 1;
+      }
+      for (final label in torrent.labels) {
+        tagCounts[label] = (tagCounts[label] ?? 0) + 1;
+      }
+      final match = matcher.match(torrent);
+      if (match != null) {
+        siteCounts[match.key] = (siteCounts[match.key] ?? 0) + 1;
+      }
+      if (torrent.hasError) {
+        final detail = torrent.effectiveErrorMessage.isEmpty ? '未知错误' : torrent.effectiveErrorMessage;
+        errorCounts[detail] = (errorCounts[detail] ?? 0) + 1;
+      }
+      if (isCleanableTorrentError(torrent)) cleanable.add(torrent);
+    }
+
+    _statusCounts = statusCounts;
+    _categoryCounts = categoryCounts;
+    _tagCounts = tagCounts;
+    _siteCounts = siteCounts;
+    _errorCounts = errorCounts;
+    _cleanableErrorTorrents = cleanable;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -111,35 +159,15 @@ class _DesktopTorrentSidebarState extends ConsumerState<DesktopTorrentSidebar> {
     final showErrorDetail = isTransmission && desktopStatus == DesktopTorrentStatusFilter.error;
     final sectionIds = showErrorDetail ? _sectionIds : _sectionIds.where((id) => id != 'error').toList();
     final allTorrents = ref.watch(torrentListProvider(widget.downloaderId)).value?.torrents ?? const <Torrent>[];
-    final cleanableErrorTorrents = allTorrents.where(isCleanableTorrentError).toList();
-    final statusCounts = desktopStatusCounts(allTorrents);
-
-    final categoryCounts = <String, int>{};
-    for (final torrent in allTorrents) {
-      for (final label in torrentCategoryFilterLabels(torrent)) {
-        categoryCounts[label] = (categoryCounts[label] ?? 0) + 1;
-      }
-    }
-    final tagCounts = <String, int>{};
-    for (final torrent in allTorrents) {
-      for (final label in torrent.labels) {
-        tagCounts[label] = (tagCounts[label] ?? 0) + 1;
-      }
-    }
     final matcher = ref.watch(torrentSiteMatcherProvider);
-    final siteCounts = <String, int>{};
-    for (final torrent in allTorrents) {
-      final match = matcher.match(torrent);
-      if (match != null) {
-        siteCounts[match.key] = (siteCounts[match.key] ?? 0) + 1;
-      }
-    }
-    final errorCounts = <String, int>{};
-    for (final torrent in allTorrents) {
-      if (!torrent.hasError) continue;
-      final detail = torrent.effectiveErrorMessage.isEmpty ? '未知错误' : torrent.effectiveErrorMessage;
-      errorCounts[detail] = (errorCounts[detail] ?? 0) + 1;
-    }
+    // 计数仅在数据变化时重算（见 _refreshCounts），点击选中等页面级重建直接复用缓存
+    _refreshCounts(allTorrents, matcher);
+    final cleanableErrorTorrents = _cleanableErrorTorrents;
+    final statusCounts = _statusCounts;
+    final categoryCounts = _categoryCounts;
+    final tagCounts = _tagCounts;
+    final siteCounts = _siteCounts;
+    final errorCounts = _errorCounts;
     final sortedErrorDetails = _sortedFilterLabels(availableErrorDetails, errorCounts, sortByCount: _errorSortByCount);
     final sortedTags = _sortedFilterLabels(tags, tagCounts, sortByCount: _tagSortByCount);
     final sortedSites = List.of(sites)
