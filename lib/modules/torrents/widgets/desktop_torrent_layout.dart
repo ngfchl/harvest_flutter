@@ -151,14 +151,16 @@ class _DesktopTorrentLayoutState extends ConsumerState<DesktopTorrentLayout> {
                             widget.onSelectionChange(const <String>{});
                           }),
                         ),
-                      DesktopTorrentDetailPanel(
-                        downloaderId: widget.downloaderId,
-                        selectedHash: widget.selectedHash,
-                        expanded: widget.detailExpanded,
-                        height: widget.detailHeight,
-                        onToggle: widget.onToggleDetail,
-                        onResize: widget.onDetailResize,
-                      ),
+                      // 未选中种子时整体隐藏详情模块，列表获得全部空间
+                      if (widget.selectedHash != null && widget.selectedHash!.isNotEmpty)
+                        DesktopTorrentDetailPanel(
+                          downloaderId: widget.downloaderId,
+                          selectedHash: widget.selectedHash,
+                          expanded: widget.detailExpanded,
+                          height: widget.detailHeight,
+                          onToggle: widget.onToggleDetail,
+                          onResize: widget.onDetailResize,
+                        ),
                     ],
                   ),
                 ),

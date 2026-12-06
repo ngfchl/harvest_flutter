@@ -11,7 +11,7 @@ import '../provider/downloader_provider.dart';
 import 'desktop_torrent_detail_widgets.dart';
 import 'desktop_torrent_format_utils.dart';
 
-class DesktopTorrentDetailPanel extends ConsumerWidget {
+class DesktopTorrentDetailPanel extends ConsumerStatefulWidget {
   final int downloaderId;
   final String? selectedHash;
   final bool expanded;
@@ -30,94 +30,56 @@ class DesktopTorrentDetailPanel extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DesktopTorrentDetailPanel> createState() => _DesktopTorrentDetailPanelState();
+}
+
+class _DesktopTorrentDetailPanelState extends ConsumerState<DesktopTorrentDetailPanel> {
+  // 最后选中的种子：列表瞬时更新导致按 hash 查不到时沿用缓存，
+  // 避免详情体被卸载重建造成数据清零重现
+  Torrent? _lastSelected;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final torrents = ref.watch(filteredTorrentsProvider(downloaderId));
+    final torrents = ref.watch(filteredTorrentsProvider(widget.downloaderId));
     final matcher = ref.watch(torrentSiteMatcherProvider);
-    final selected = _selectedTorrent(torrents);
-    final title = selected == null
-        ? '选择一个种子查看详情'
-        : selected.name.isEmpty
-        ? '(无名称)'
-        : selected.name;
-    final panelHeight = expanded ? height : 48.0;
-    final showBody = expanded && panelHeight > 72;
+    final found = _selectedTorrent(torrents);
+    if (found != null) {
+      _lastSelected = found;
+    }
+    final hasSelection = widget.selectedHash != null && widget.selectedHash!.isNotEmpty;
+    final selected = found ?? (hasSelection ? _lastSelected : null);
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeOutCubic,
-      height: panelHeight,
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      // 未展开时整体收起（高度归零），顶栏行已移除
+      height: widget.expanded ? widget.height : 0,
+      margin: EdgeInsets.fromLTRB(12, widget.expanded ? 8 : 0, 12, widget.expanded ? 12 : 0),
       decoration: BoxDecoration(
         color: appSurfaceColor(context, cs.card),
         border: Border.all(color: cs.border, width: 0.5),
         borderRadius: Theme.of(context).borderRadiusMd,
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          SizedBox(
-            height: 47,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
-                  child: Row(
-                    children: [
-                      Icon(LucideIcons.info, size: 15, color: cs.mutedForeground),
-                      const SizedBox(width: 8),
-                      Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis).small.bold.foreground),
-                      IconButton.ghost(
-                        onPressed: selected == null ? null : onToggle,
-                        icon: Icon(expanded ? LucideIcons.chevronDown : LucideIcons.chevronUp, size: 16),
-                      ),
-                    ],
-                  ),
-                ),
-                if (selected != null)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onVerticalDragUpdate: expanded ? (d) => onResize(d.delta.dy) : null,
-                    child: MouseRegion(
-                      cursor: expanded ? SystemMouseCursors.resizeUpDown : SystemMouseCursors.basic,
-                      child: SizedBox(
-                        width: 80,
-                        height: 28,
-                        child: Center(
-                          child: Container(
-                            width: 34,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: cs.mutedForeground.withValues(alpha: 0.35),
-                              borderRadius: Theme.of(context).borderRadiusXxl,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (showBody) ...[
-            Divider(height: 1, color: cs.border),
-            Expanded(
-              child: selected == null
-                  ? const DesktopEmptyState(icon: LucideIcons.info, title: '选择一个种子查看详情')
-                  : _DetailBody(downloaderId: downloaderId, torrent: selected, siteMatch: matcher.match(selected)),
-            ),
-          ],
-        ],
-      ),
+      child: widget.expanded && selected != null
+          ? _DetailBody(
+              downloaderId: widget.downloaderId,
+              torrent: selected,
+              siteMatch: matcher.match(selected),
+              onToggle: widget.onToggle,
+              onResize: widget.onResize,
+            )
+          : const SizedBox.shrink(),
     );
   }
 
   Torrent? _selectedTorrent(List<Torrent> torrents) {
-    if (selectedHash != null && selectedHash!.isNotEmpty) {
+    final hash = widget.selectedHash;
+    if (hash != null && hash.isNotEmpty) {
       for (final t in torrents) {
-        if (t.hashString == selectedHash) return t;
+        if (t.hashString == hash) return t;
       }
     }
     return null;
@@ -128,8 +90,16 @@ class _DetailBody extends StatefulWidget {
   final int downloaderId;
   final Torrent torrent;
   final TorrentSiteMatch? siteMatch;
+  final VoidCallback onToggle;
+  final ValueChanged<double> onResize;
 
-  const _DetailBody({required this.downloaderId, required this.torrent, required this.siteMatch});
+  const _DetailBody({
+    required this.downloaderId,
+    required this.torrent,
+    required this.siteMatch,
+    required this.onToggle,
+    required this.onResize,
+  });
 
   @override
   State<_DetailBody> createState() => _DetailBodyState();
@@ -138,6 +108,8 @@ class _DetailBody extends StatefulWidget {
 class _DetailBodyState extends State<_DetailBody> {
   late Future<Map<String, dynamic>> _future;
   int _tabIndex = 0;
+  // 上一次成功加载的详情数据：重载期间继续展示，避免"先清零再重新显示"
+  Map<String, dynamic>? _lastDetail;
 
   @override
   void initState() {
@@ -162,7 +134,11 @@ class _DetailBodyState extends State<_DetailBody> {
     return FutureBuilder<Map<String, dynamic>>(
       future: _future,
       builder: (context, snapshot) {
-        final detail = snapshot.data ?? const <String, dynamic>{};
+        if (snapshot.hasData) {
+          _lastDetail = snapshot.data;
+        }
+        // 加载中沿用上一次的数据，保持界面稳定不跳动
+        final detail = snapshot.data ?? _lastDetail ?? const <String, dynamic>{};
         final loading = snapshot.connectionState == ConnectionState.waiting;
         final properties = desktopExtractMap(detail, const ['properties', 'props']);
         final trackers = desktopExtractList(detail, const ['trackers', 'trackerStats']);
@@ -182,20 +158,54 @@ class _DetailBodyState extends State<_DetailBody> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                  child: AppSurfaceContainer(
-                    padding: const EdgeInsets.all(2),
-                    color: appSurfaceColor(context, Theme.of(context).colorScheme.background),
-                    borderColor: Theme.of(context).colorScheme.border.withValues(alpha: 0.45),
-                    child: Tabs(
-                      index: _tabIndex,
-                      onChanged: (i) => setState(() => _tabIndex = i),
-                      children: const [
-                        TabItem(child: Text('概览')),
-                        TabItem(child: Text('属性')),
-                        TabItem(child: Text('Tracker')),
-                        TabItem(child: Text('文件')),
-                      ],
-                    ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: AppSurfaceContainer(
+                          padding: const EdgeInsets.all(2),
+                          color: appSurfaceColor(context, Theme.of(context).colorScheme.background),
+                          borderColor: Theme.of(context).colorScheme.border.withValues(alpha: 0.45),
+                          child: Tabs(
+                            index: _tabIndex,
+                            onChanged: (i) => setState(() => _tabIndex = i),
+                            children: const [
+                              TabItem(child: Text('概览')),
+                              TabItem(child: Text('属性')),
+                              TabItem(child: Text('Tracker')),
+                              TabItem(child: Text('文件')),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // 拖拽调整面板高度
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragUpdate: (d) => widget.onResize(d.delta.dy),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.resizeUpDown,
+                          child: SizedBox(
+                            width: 40,
+                            height: 32,
+                            child: Center(
+                              child: Container(
+                                width: 34,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.mutedForeground.withValues(alpha: 0.35),
+                                  borderRadius: Theme.of(context).borderRadiusXxl,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 收起详情
+                      IconButton.ghost(
+                        onPressed: widget.onToggle,
+                        icon: const Icon(LucideIcons.chevronDown, size: 16),
+                      ),
+                    ],
                   ),
                 ),
                 Expanded(
