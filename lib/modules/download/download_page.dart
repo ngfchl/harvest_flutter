@@ -224,6 +224,12 @@ class _DownloaderPageState extends ConsumerState<DownloaderPage> {
     final tokens = _DownloaderPageTokens.of(context);
     return ListView.separated(
       controller: _scrollController,
+      findItemIndexCallback: (key) {
+        final id = key is ValueKey<int> ? key.value : null;
+        if (id == null) return null;
+        final index = list.indexWhere((d) => d.id == id);
+        return index >= 0 ? index : null;
+      },
       padding: tokens.edgeFromLTRB(12, 10, 12, 0),
       itemCount: list.length + 1,
       separatorBuilder: (context, i) => i >= list.length - 1 ? const SizedBox.shrink() : tokens.vGap(12),
@@ -232,6 +238,7 @@ class _DownloaderPageState extends ConsumerState<DownloaderPage> {
           return SizedBox(height: 72 + ShellBottomSpacing.value(context));
         }
         return DownloaderCard(
+          key: ValueKey<int>(list[i].id),
           downloader: list[i],
           onEdit: () => _showEditor(downloader: list[i]),
           onDelete: () => _confirmDelete(list[i]),
@@ -270,12 +277,19 @@ class _DownloaderPageState extends ConsumerState<DownloaderPage> {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, i) => DownloaderCard(
+                    key: ValueKey<int>(list[i].id),
                     downloader: list[i],
                     onEdit: () => _showEditor(downloader: list[i]),
                     onDelete: () => _confirmDelete(list[i]),
                     onToggleActive: () => _toggleActive(list[i]),
                     onToggleBrush: () => _toggleBrush(list[i]),
                   ),
+                  findChildIndexCallback: (key) {
+                    final id = key is ValueKey<int> ? key.value : null;
+                    if (id == null) return null;
+                    final index = list.indexWhere((d) => d.id == id);
+                    return index >= 0 ? index : null;
+                  },
                   childCount: list.length,
                 ),
               ),
