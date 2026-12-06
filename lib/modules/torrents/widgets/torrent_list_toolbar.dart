@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:harvest/core/theme/app_surface.dart';
 import 'package:harvest/widgets/app_sheet.dart';
@@ -21,11 +23,21 @@ class TorrentListToolbar extends ConsumerStatefulWidget {
 class _TorrentListToolbarState extends ConsumerState<TorrentListToolbar> {
   bool _showSearch = false;
   final _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    // 防抖：避免每个字符都触发全量筛选 + 排序
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      ref.read(torrentSearchProvider.notifier).state = value;
+    });
   }
 
   @override
@@ -45,15 +57,22 @@ class _TorrentListToolbarState extends ConsumerState<TorrentListToolbar> {
             _ToolBtn(
               icon: _showSearch ? LucideIcons.x : LucideIcons.search,
               active: _showSearch,
+              tooltip: _showSearch ? '关闭搜索' : '搜索种子',
               onTap: () => setState(() {
                 _showSearch = !_showSearch;
                 if (!_showSearch) {
+                  _searchDebounce?.cancel();
                   _searchCtrl.clear();
                   ref.read(torrentSearchProvider.notifier).state = '';
                 }
               }),
             ),
-            _ToolBtn(icon: LucideIcons.listFilter, active: _hasActiveFilter(), onTap: () => _showFilterPicker(context)),
+            _ToolBtn(
+              icon: LucideIcons.listFilter,
+              active: _hasActiveFilter(),
+              tooltip: '筛选与排序',
+              onTap: () => _showFilterPicker(context),
+            ),
           ],
         ),
       ),
@@ -65,9 +84,9 @@ class _TorrentListToolbarState extends ConsumerState<TorrentListToolbar> {
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: ShadTextField(
         controller: _searchCtrl,
-        hintText: "",
+        hintText: "搜索种子...",
         maxLines: 1,
-        onChanged: (v) => ref.read(torrentSearchProvider.notifier).state = v,
+        onChanged: _onSearchChanged,
         onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
       ),
     );
@@ -360,14 +379,15 @@ class _TorrentListToolbarState extends ConsumerState<TorrentListToolbar> {
 class _ToolBtn extends StatelessWidget {
   final IconData icon;
   final bool active;
+  final String? tooltip;
   final VoidCallback onTap;
 
-  const _ToolBtn({required this.icon, this.active = false, required this.onTap});
+  const _ToolBtn({required this.icon, this.active = false, this.tooltip, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return GestureDetector(
+    final button = GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Padding(
@@ -375,5 +395,7 @@ class _ToolBtn extends StatelessWidget {
         child: Icon(icon, size: 18, color: active ? cs.primary : cs.mutedForeground),
       ),
     );
+    if (tooltip == null) return button;
+    return Tooltip(tooltip: (_) => Text(tooltip!), child: button);
   }
 }
