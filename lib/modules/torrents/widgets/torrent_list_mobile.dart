@@ -266,14 +266,29 @@ class TorrentTile extends ConsumerWidget {
               const SizedBox(height: 10),
 
               // ── 进度条 ──
-              ClipRRect(
-                borderRadius: BorderRadius.circular(3),
-                child: LinearProgressIndicator(
-                  value: torrent.percentDone.clamp(0.0, 1.0),
-                  backgroundColor: cs.border,
-                  color: color,
-                  minHeight: 4,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: torrent.percentDone.clamp(0.0, 1.0),
+                        backgroundColor: cs.border,
+                        color: color,
+                        minHeight: 4,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${(torrent.percentDone.clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: cs.foreground.withValues(alpha: 0.55),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
 
