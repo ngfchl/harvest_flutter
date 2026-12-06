@@ -33,22 +33,17 @@ String _buildWsUrl(String path) {
 
 Future<DownloaderData> fetchMainData(int downloaderId) async {
   final path = '/api/option/downloaders/main/$downloaderId';
-  debugPrint('[MainData] 请求 $path');
   try {
     final data = await fetchModel<DownloaderData>(
       path,
       DownloaderData.fromJson,
     );
-    debugPrint(
-      '[MainData] 成功, torrents=${data?.torrents.length ?? 0}, '
-      'status=${data?.status?.torrentCount ?? 0}',
-    );
-    AppLogger.info('[MainData] 成功, torrents=${data?.torrents.length ?? 0}');
     return data ?? const DownloaderData(torrents: []);
-  } catch (e, st) {
-    debugPrint('[MainData] 失败: $e');
-    debugPrint('[MainData] stacktrace: $st');
-    return const DownloaderData(torrents: []);
+  } catch (e) {
+    // 不再吞掉异常：首次加载失败需要把错误状态抛给 UI，
+    // 让列表页展示「连接失败 + 重试」而不是误显示「暂无种子」
+    AppLogger.info('[MainData] 失败 downloaderId=$downloaderId: $e');
+    rethrow;
   }
 }
 
@@ -95,6 +90,11 @@ class TorrentListNotifier extends StateNotifier<AsyncValue<DownloaderData>> {
         final nextData = preservePrevious && previous != null
             ? _mergeDataOnExisting(previous, data)
             : data;
+        // 数据无变化时保持原 state，避免下游（筛选/排序/侧栏统计）整体重建
+        if (previous != null && nextData == previous) {
+          debugPrint('[TorrentList] maindata 无变化, 跳过 state 更新');
+          return;
+        }
         state = AsyncValue.data(nextData);
         debugPrint(
           '[TorrentList] maindata 已合并到 state: '
@@ -143,31 +143,14 @@ class TorrentListNotifier extends StateNotifier<AsyncValue<DownloaderData>> {
             final json = jsonDecode(msg as String) as Map<String, dynamic>;
             if (json['code'] == 0 && json['data'] != null) {
               final dataMap = json['data'] as Map<String, dynamic>;
-
-              // ── 调试：打印第一个 torrent 的原始 JSON keys ──
-              final raw = dataMap['torrents'];
-              if (raw is Map && raw.isNotEmpty) {
-                final firstKey = raw.keys.first;
-                final firstTorrent = raw[firstKey] as Map<String, dynamic>;
-                debugPrint('[WS_RAW] 第一个种子的原始 keys: $firstTorrent');
-                debugPrint(
-                  '[WS_RAW] name=${firstTorrent['name']}, '
-                  'status/state=${firstTorrent['status'] ?? firstTorrent['state']}, '
-                  'sizeWhenDone/size=${firstTorrent['sizeWhenDone'] ?? firstTorrent['size'] ?? firstTorrent['total_size']}',
-                );
-              }
-
               final parsed = DownloaderData.fromJson(dataMap);
-              debugPrint('[WS] 解析成功: ${parsed.torrents.length} 个种子');
-              if (parsed.torrents.isNotEmpty) {
-                final Torrent first = parsed.torrents.first;
-                debugPrint('[WS] 第一个: name=${first.toJson()}, ');
-              }
 
               final previous = state.value;
               final nextData = previous == null
                   ? parsed
                   : _mergeDataOnExisting(previous, parsed);
+              // 数据无变化时保持原 state，避免下游整体重建
+              if (previous != null && nextData == previous) return;
               state = AsyncValue.data(nextData);
               debugPrint(
                 '[WS] 已合并到 state: '
@@ -267,33 +250,47 @@ class TorrentListNotifier extends StateNotifier<AsyncValue<DownloaderData>> {
   ) {
     if (next.torrents.isEmpty) return _mergeStatus(previous, next);
 
-    final previousByHash = <String, Torrent>{
+    // 是否为"已确认的完整快照"：status 声明的种子总数与本次种子数吻合。
+    // 仅在完整快照时才允许移除未提及的种子（保证删除生效）；
+    // 其余情况（增量推送、status 缺失或被清零）一律做增量合并，
+    // 避免列表被短暂清零再恢复造成 UI 跳动。
+    final declaredCount = next.status?.torrentCount ?? 0;
+    final isFullSnapshot =
+        declaredCount > 0 && next.torrents.length >= declaredCount;
+
+    // 逐种子复用未变化的旧实例：大多数快照里绝大多数种子并未变化，
+    // 复用实例可让下游（筛选/排序/侧栏统计）依赖 == 判定无需重算，
+    // 避免每次快照都全量重建引发 UI 跳动。
+    final previousByKey = <String, Torrent>{
       for (final torrent in previous.torrents)
         if (torrent.hashString.isNotEmpty) torrent.hashString: torrent,
-    };
-    final previousById = <int, Torrent>{
       for (final torrent in previous.torrents)
-        if (torrent.id != 0) torrent.id: torrent,
+        if (torrent.hashString.isEmpty && torrent.id != 0)
+          'id:${torrent.id}': torrent,
     };
+
+    String keyFor(Torrent torrent) => torrent.hashString.isNotEmpty
+        ? torrent.hashString
+        : 'id:${torrent.id}';
 
     final mergedTorrents = <Torrent>[];
-    final emittedHashes = <String>{};
-    final emittedIds = <int>{};
+    final coveredKeys = <String>{};
 
     for (final incoming in next.torrents) {
-      final hash = incoming.hashString;
-      if (hash.isNotEmpty && emittedHashes.contains(hash)) continue;
-      if (hash.isEmpty &&
-          incoming.id != 0 &&
-          emittedIds.contains(incoming.id)) {
-        continue;
+      final key = keyFor(incoming);
+      if (!coveredKeys.add(key)) continue;
+      mergedTorrents.add(
+        _mergeTorrentMetadata(previousByKey[key], incoming),
+      );
+    }
+
+    if (!isFullSnapshot) {
+      // 增量数据：保留本次未提及的种子
+      for (final torrent in previous.torrents) {
+        if (!coveredKeys.contains(keyFor(torrent))) {
+          mergedTorrents.add(torrent);
+        }
       }
-      final previousTorrent = hash.isNotEmpty
-          ? previousByHash[hash] ?? previousById[incoming.id]
-          : previousById[incoming.id];
-      mergedTorrents.add(_mergeTorrentMetadata(previousTorrent, incoming));
-      if (hash.isNotEmpty) emittedHashes.add(hash);
-      if (incoming.id != 0) emittedIds.add(incoming.id);
     }
 
     return next.copyWith(
@@ -304,7 +301,7 @@ class TorrentListNotifier extends StateNotifier<AsyncValue<DownloaderData>> {
 
   Torrent _mergeTorrentMetadata(Torrent? previous, Torrent next) {
     if (previous == null) return next;
-    return next.copyWith(
+    final merged = next.copyWith(
       id: next.id != 0 ? next.id : previous.id,
       queuePosition: next.queuePosition > 0
           ? next.queuePosition
@@ -339,6 +336,8 @@ class TorrentListNotifier extends StateNotifier<AsyncValue<DownloaderData>> {
           ? next.errorString
           : previous.errorString,
     );
+    // 内容未变化时复用旧实例，保持对象身份稳定
+    return merged == previous ? previous : merged;
   }
 }
 
