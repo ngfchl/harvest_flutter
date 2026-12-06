@@ -125,6 +125,18 @@ Future<bool> executeTorrentAction({
         },
       );
 
+    case 'edit_tracker':
+      // 修改 tracker：qBittorrent 的 setTracker 需要同时提供原始 tracker 与新 tracker
+      return control.control(
+        downloaderId: downloaderId,
+        command: {
+          'command': 'edit_tracker',
+          'torrent_hashes': params['hashes'] ?? [params['hash']],
+          'origUrl': params['origUrl'],
+          'newUrl': params['newUrl'],
+        },
+      );
+
     case 'set_upload_limit':
       return control.control(
         downloaderId: downloaderId,

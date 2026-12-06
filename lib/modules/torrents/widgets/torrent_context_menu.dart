@@ -1280,7 +1280,14 @@ void _showTrackerDialog(
   OnTorrentAction onAction,
 ) {
   final isQb = type == DownloaderType.qbittorrent;
-  final ctrl = TextEditingController(text: torrent.trackerUrl);
+  // 打开弹窗时预填原始 tracker 的完整 announce 地址（而非站点名/主机名）
+  final announceTrackers = torrent.visibleTrackerStats
+      .where((t) => !t.isBackup && t.announce.isNotEmpty)
+      .toList();
+  final originalTracker = announceTrackers.isNotEmpty
+      ? announceTrackers.first.announce
+      : torrent.trackerUrl;
+  final ctrl = TextEditingController(text: originalTracker);
   appShowDialog(
     context: context,
     builder: (ctx) {
@@ -1318,7 +1325,7 @@ void _showTrackerDialog(
                         await onAction(
                           isQb ? 'edit_tracker' : 'change_torrent',
                           isQb
-                              ? {'hash': torrent.hashString, 'origUrl': torrent.trackerUrl, 'newUrl': ctrl.text.trim()}
+                              ? {'hash': torrent.hashString, 'origUrl': originalTracker, 'newUrl': ctrl.text.trim()}
                               : {
                                   'ids': [torrent.hashString],
                                   'trackerURL': ctrl.text.trim(),

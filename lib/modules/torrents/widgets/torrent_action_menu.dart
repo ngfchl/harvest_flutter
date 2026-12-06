@@ -924,10 +924,32 @@ class _MenuBody extends StatelessWidget {
                             'trackerList': ctrl.text.split('\n'),
                           });
                         } else {
-                          _exec(context, 'set_tracker', {
-                            'hashes': [hash],
-                            'trackerList': ctrl.text,
-                          });
+                          // qBittorrent 的 setTracker 需要成对提供原始 tracker 与新 tracker：
+                          // 按行与原始列表配对，仅修改的行逐条提交；增删行时退回整表更新
+                          final original = torrent.visibleTrackerStats
+                              .map((t) => t.announce)
+                              .where((a) => a.isNotEmpty)
+                              .toList();
+                          final next = ctrl.text
+                              .split('\n')
+                              .map((e) => e.trim())
+                              .where((e) => e.isNotEmpty)
+                              .toList();
+                          if (original.length == next.length) {
+                            for (var i = 0; i < next.length; i++) {
+                              if (next[i] == original[i]) continue;
+                              _exec(context, 'edit_tracker', {
+                                'hashes': [hash],
+                                'origUrl': original[i],
+                                'newUrl': next[i],
+                              });
+                            }
+                          } else {
+                            _exec(context, 'set_tracker', {
+                              'hashes': [hash],
+                              'trackerList': ctrl.text,
+                            });
+                          }
                         }
                       },
                       child: const Text('确认'),
