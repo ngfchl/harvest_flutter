@@ -43,7 +43,6 @@ class _TorrentDetailSheetState extends State<TorrentDetailSheet> {
           children: [
             _DetailHeader(
               torrent: widget.torrent,
-              siteMatch: widget.siteMatch,
               loading: loading,
               onRefresh: () => setState(() {
                 _future = DownloaderService.fetchTorrentDetail(widget.downloaderId, widget.torrent.hashString);
@@ -73,17 +72,14 @@ class _TorrentDetailSheetState extends State<TorrentDetailSheet> {
 
 class _DetailHeader extends StatelessWidget {
   final Torrent torrent;
-  final TorrentSiteMatch? siteMatch;
   final bool loading;
   final VoidCallback onRefresh;
   final VoidCallback onClose;
 
-  const _DetailHeader({required this.torrent, required this.siteMatch, required this.loading, required this.onRefresh, required this.onClose});
+  const _DetailHeader({required this.torrent, required this.loading, required this.onRefresh, required this.onClose});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
     final color = _statusColor(torrent);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
@@ -104,31 +100,11 @@ class _DetailHeader extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  torrent.name.isEmpty ? '(无名称)' : torrent.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ).base.bold.foreground,
-                const SizedBox(height: 7),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _MiniChip(icon: LucideIcons.activity, text: torrent.torrentStatus.label, color: color),
-                    if (siteMatch != null)
-                      _MiniChip(icon: LucideIcons.globe, text: siteMatch!.displayName, color: const Color(0xFF14B8A6)),
-                    _MiniChip(
-                      icon: LucideIcons.percent,
-                      text: TorrentUtils.formatPercent(torrent.percentDone),
-                      color: cs.primary,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+            child: Text(
+              torrent.name.isEmpty ? '(无名称)' : torrent.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ).base.bold.foreground,
           ),
           IconButton.ghost(
             onPressed: loading ? null : onRefresh,
@@ -556,25 +532,6 @@ class _DetailMetric extends StatelessWidget {
             Text(item.value, maxLines: 2, overflow: TextOverflow.ellipsis).small.medium.foreground,
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _MiniChip extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  final Color color;
-
-  const _MiniChip({required this.icon, required this.text, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return SecondaryBadge(
-      leading: Icon(icon, size: 12, color: color),
-      child: DefaultTextStyle.merge(
-        style: TextStyle(color: color),
-        child: Text(text).xSmall.medium,
       ),
     );
   }
