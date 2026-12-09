@@ -1172,9 +1172,14 @@ class _LogFloatingWidgetState extends State<_LogFloatingWidget> {
     final indexWidth = (_logFontSize * 2.8).clamp(28.0, 46.0).toDouble();
     final tagFontSize = (_logFontSize - 2).clamp(7.0, 12.0).toDouble();
 
-    return Container(
-      color: isLast ? color.withValues(alpha: 0.06) : null,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+    return GestureDetector(
+      onLongPress: () {
+        Clipboard.setData(ClipboardData(text: item.line));
+        Toast.success('已复制该行日志');
+      },
+      child: Container(
+        color: isLast ? color.withValues(alpha: 0.06) : null,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1226,6 +1231,7 @@ class _LogFloatingWidgetState extends State<_LogFloatingWidget> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
