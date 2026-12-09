@@ -6,12 +6,14 @@ import 'package:easy_refresh/easy_refresh.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:harvest/core/http/http.dart';
+import 'package:harvest/core/http/http_error.dart';
 import 'package:harvest/core/theme/app_surface.dart';
 import 'package:harvest/core/utils/utils.dart';
 import 'package:harvest/modules/shell/widgets/global_drawer_swipe_area.dart';
 import 'package:harvest/widgets/app_header_layout.dart';
 import 'package:harvest/widgets/debug_theme_button.dart';
 import 'package:harvest/widgets/escape_back_scope.dart';
+import 'dart:io' show File, FileMode;
 import 'package:path/path.dart' as p;
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 import 'package:shadcn_flutter_material/shadcn_flutter_material.dart';
@@ -52,6 +54,11 @@ class _LogCenterPageState extends State<LogCenterPage> {
   List<String> _appVisibleLines = const [];
   int _appVisibleStart = 0;
 
+  // APP 源增量 tail 游标:文件字节长度(0 表示未知/内存模式,全量重读)
+  int _appTailBytes = 0;
+  // 待写入可见区的完整文件行缓存尾部(用于翻页回看)
+  List<String> _appAllBuffer = const [];
+
   Timer? _serverPollTimer;
   LogLevel _serverLevel = LogLevel.info;
   List<String> _serverLines = const [];
@@ -61,6 +68,16 @@ class _LogCenterPageState extends State<LogCenterPage> {
   int _serverTotal = 0;
   DateTime? _serverLastUpdatedAt;
   String? _serverNotice;
+
+  // 增量同步游标:最近一条服务端日志的数据库 id(0 表示未知,退回全量重拉)
+  int _serverLastId = 0;
+
+  // 暂停跟随时累计的新日志条数(驱动「N 条新日志」悬浮胶囊)
+  int _newLogCount = 0;
+  int _lastVisibleLineCount = 0;
+
+  // 后端控制台全量输出开关状态(null 表示未查询过)
+  bool? _consoleFull;
 
   List<String> get _activeLines => _source == _LogPageSource.app ? _appVisibleLines : _serverLines;
 
@@ -88,12 +105,32 @@ class _LogCenterPageState extends State<LogCenterPage> {
     if (!_scrollController.hasClients) return;
     if (_isNearBottom()) {
       if (!_following && mounted) {
-        setState(() => _following = true);
+        setState(() {
+          _following = true;
+          _newLogCount = 0;
+        });
       }
       return;
     }
     if (_following && mounted) {
-      setState(() => _following = false);
+      setState(() {
+        _following = false;
+        _newLogCount = 0;
+      });
+    }
+  }
+
+  /// 非跟随状态下统计新增行数,驱动悬浮胶囊计数
+  void _trackNewLogs() {
+    final count = _activeLines.length;
+    if (count > _lastVisibleLineCount) {
+      final added = count - _lastVisibleLineCount;
+      _lastVisibleLineCount = count;
+      if (!_following && mounted) {
+        setState(() => _newLogCount += added);
+      }
+    } else if (count < _lastVisibleLineCount) {
+      _lastVisibleLineCount = count;
     }
   }
 
@@ -111,6 +148,10 @@ class _LogCenterPageState extends State<LogCenterPage> {
         _loadingInitial = true;
         _error = null;
         _selectionEpoch++;
+        if (source == _LogPageSource.app) {
+          _appTailBytes = 0;
+          _appAllBuffer = const [];
+        }
       });
     }
     if (source == _LogPageSource.app) {
@@ -130,6 +171,8 @@ class _LogCenterPageState extends State<LogCenterPage> {
       setState(() {
         _appLogPath = snapshot.logPath;
         _appAllLines = snapshot.lines;
+        _appAllBuffer = snapshot.lines;
+        _appTailBytes = kIsWeb ? 0 : snapshot.fileLength;
         _appVisibleStart = start;
         _appVisibleLines = snapshot.lines.sublist(start);
         _loadingInitial = false;
@@ -172,6 +215,41 @@ class _LogCenterPageState extends State<LogCenterPage> {
     return _buildAppSnapshotFromLines(lines, logPath: file.path, fileLength: bytes.length);
   }
 
+  /// 增量读取 APP 日志文件新增内容(自 _appTailBytes 起的字节)。
+  /// 返回 null 表示无需处理;文件被截断/轮转(长度变小)返回 "reset" 表示需要全量重读。
+  Future<String?> _readAppTail({required String logPath, required String currentPath}) async {
+    final file = File(logPath);
+    if (!await file.exists()) return 'reset';
+    final stat = await file.stat();
+    if (stat.size == _appTailBytes) return null;
+    if (stat.size < _appTailBytes) {
+      _appTailBytes = stat.size;
+      return 'reset';
+    }
+    final raf = await file.open(mode: FileMode.read);
+    try {
+      await raf.setPosition(_appTailBytes);
+      final newBytes = await raf.read(stat.size - _appTailBytes);
+      final text = utf8.decode(newBytes, allowMalformed: true);
+      final newLines = text.split('\n').where((line) => line.isNotEmpty).toList();
+      _appTailBytes = stat.size;
+      if (newLines.isEmpty) return null;
+      // 缓存全部行用于翻页回看;可见区只维护尾部一页,避免无限增长
+      _appAllBuffer = [..._appAllBuffer, ...newLines];
+      _appAllLines = _appAllBuffer;
+      _appVisibleStart = _appAllBuffer.length > _pageSize ? _appAllBuffer.length - _pageSize : 0;
+      if (_appVisibleStart >= _appAllBuffer.length) {
+        _appVisibleStart = _appAllBuffer.length;
+        _appVisibleLines = const [];
+      } else {
+        _appVisibleLines = _appAllBuffer.sublist(_appVisibleStart, _appAllBuffer.length);
+      }
+      return 'append:${newLines.length}';
+    } finally {
+      await raf.close();
+    }
+  }
+
   void _startAppPolling() {
     _appTailTimer?.cancel();
     _appTailTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -183,40 +261,64 @@ class _LogCenterPageState extends State<LogCenterPage> {
     if (_loadingLatest || _source != _LogPageSource.app) return;
     _loadingLatest = true;
     try {
-      final snapshot = await _readAppSnapshot();
-      final previous = _appAllLines;
-      final next = snapshot.lines;
-      if (!_samePrefix(previous, next)) {
-        final visibleCount = _appVisibleLines.length;
-        final nextStart = next.length > visibleCount ? next.length - visibleCount : 0;
+      // Web/内存模式:行数对比
+      if (kIsWeb || _appTailBytes == 0) {
+        final lines = kIsWeb ? List<String>.from(AppLogger.memoryLogLines) : _appAllBuffer;
+        final next = lines;
+        final previous = _appAllLines;
+        if (!_samePrefix(previous, next)) {
+          final visibleCount = _appVisibleLines.length;
+          final nextStart = next.length > visibleCount ? next.length - visibleCount : 0;
+          if (!mounted) return;
+          setState(() {
+            _appLogPath = _appLogPath ?? (kIsWeb ? AppLogger.memoryLogPath : null);
+            _appAllLines = next;
+            _appAllBuffer = next;
+            _appVisibleStart = nextStart;
+            _appVisibleLines = next.sublist(nextStart);
+            _error = null;
+          });
+          if (_following) _scrollToBottom();
+          if (!silent) Toast.info('日志已重新同步');
+          return;
+        }
+        if (next.length == previous.length) {
+          if (!silent) Toast.info('暂无最新日志');
+          return;
+        }
+        final appended = next.sublist(previous.length);
         if (!mounted) return;
         setState(() {
-          _appLogPath = snapshot.logPath;
+          _appLogPath = _appLogPath ?? (kIsWeb ? AppLogger.memoryLogPath : null);
           _appAllLines = next;
-          _appVisibleStart = nextStart;
-          _appVisibleLines = next.sublist(nextStart);
+          _appAllBuffer = next;
+          _appVisibleLines = [..._appVisibleLines, ...appended];
           _error = null;
         });
         if (_following) _scrollToBottom();
-        if (!silent) Toast.info('日志已重新同步');
+        if (!silent) Toast.success('新增 ${appended.length} 条日志');
         return;
       }
 
-      if (next.length == previous.length) {
+      // 文件模式:按字节长度增量读取新增内容,避免每秒全文件重读
+      final logPath = _appLogPath;
+      if (logPath == null) return;
+      final result = await _readAppTail(logPath: logPath, currentPath: logPath);
+      if (result == null) {
         if (!silent) Toast.info('暂无最新日志');
         return;
       }
-
-      final appended = next.sublist(previous.length);
+      if (result == 'reset') {
+        await _loadInitialApp(resetScroll: false);
+        return;
+      }
+      final addedCount = int.parse(result.split(':')[1]);
       if (!mounted) return;
       setState(() {
-        _appLogPath = snapshot.logPath;
-        _appAllLines = next;
-        _appVisibleLines = [..._appVisibleLines, ...appended];
         _error = null;
       });
       if (_following) _scrollToBottom();
-      if (!silent) Toast.success('新增 ${appended.length} 条日志');
+      if (!silent) Toast.success('新增 $addedCount 条日志');
     } catch (e) {
       if (!silent) Toast.error('获取最新日志失败');
       if (mounted) {
@@ -269,6 +371,7 @@ class _LogCenterPageState extends State<LogCenterPage> {
           ..addAll(normalized.keys);
         _serverLoadedCount = normalized.keys.length;
         _serverTotal = page.total;
+        _serverLastId = _maxServerEntryId(page.items);
         _serverLastUpdatedAt = DateTime.now();
         _serverNotice = '服务端日志支持分页读取；页面会自动补最新日志';
         _loadingInitial = false;
@@ -298,6 +401,42 @@ class _LogCenterPageState extends State<LogCenterPage> {
     if (_loadingLatest || _source != _LogPageSource.server) return;
     _loadingLatest = true;
     try {
+      if (_serverLastId > 0) {
+        // 增量同步:只拉取比游标更新的日志,按 id 升序直接追加
+        final page = await _fetchServerPage(offset: 0, afterId: _serverLastId);
+        final normalized = _normalizeServerBatch(page.items);
+        final appendedLines = <String>[];
+        final appendedKeys = <String>[];
+        for (var i = 0; i < normalized.keys.length; i++) {
+          final key = normalized.keys[i];
+          if (_serverSeenKeys.contains(key)) continue;
+          appendedKeys.add(key);
+          appendedLines.add(normalized.lines[i]);
+        }
+        final nextLastId = page.lastId ?? _serverLastId;
+        if (!mounted) return;
+        setState(() {
+          if (appendedLines.isNotEmpty) {
+            _serverLines = [..._serverLines, ...appendedLines];
+            _serverKeys = [..._serverKeys, ...appendedKeys];
+            _serverSeenKeys.addAll(appendedKeys);
+            _serverLoadedCount = _serverKeys.length;
+          }
+          _serverTotal = page.total;
+          _serverLastId = nextLastId;
+          _serverLastUpdatedAt = DateTime.now();
+          _error = null;
+        });
+        if (appendedLines.isNotEmpty) {
+          if (_following) _scrollToBottom();
+          if (!silent) Toast.success('新增 ${appendedLines.length} 条服务端日志');
+        } else if (!silent) {
+          Toast.info('暂无最新日志');
+        }
+        return;
+      }
+
+      // 游标未知:退回尾部快照 + 前缀对齐(首次/异常恢复路径)
       final page = await _fetchServerPage(offset: 0);
       final normalized = _normalizeServerBatch(page.items);
       final overlap = _tailPrefixOverlap(_serverKeys, normalized.keys);
@@ -318,6 +457,7 @@ class _LogCenterPageState extends State<LogCenterPage> {
           _serverLoadedCount = _serverKeys.length;
         }
         _serverTotal = page.total;
+        _serverLastId = _maxServerEntryId(page.items);
         _serverLastUpdatedAt = DateTime.now();
         _error = null;
       });
@@ -379,10 +519,15 @@ class _LogCenterPageState extends State<LogCenterPage> {
     }
   }
 
-  Future<_ServerLogPage> _fetchServerPage({required int offset}) async {
+  Future<_ServerLogPage> _fetchServerPage({required int offset, int? afterId}) async {
     final data = await Http.get<Map<String, dynamic>>(
       '/api/auth/logs',
-      queryParameters: {'limit': _pageSize.clamp(1, 500), 'offset': offset, 'level': _levelParam(_serverLevel)},
+      queryParameters: {
+        'limit': _pageSize.clamp(1, 500),
+        'offset': offset,
+        'level': _levelParam(_serverLevel),
+        if (afterId != null && afterId > 0) 'after_id': afterId,
+      },
     );
     final rawItems = data['items'];
     final items = rawItems is List
@@ -394,7 +539,18 @@ class _LogCenterPageState extends State<LogCenterPage> {
       limit: parseInt(data['limit'], fallback: _pageSize),
       offset: parseInt(data['offset'], fallback: offset),
       level: data['level']?.toString() ?? _levelParam(_serverLevel),
+      lastId: parseInt(data['lastId'], fallback: 0),
     );
+  }
+
+  /// 取一批服务端日志条目中最大的 id,作为增量同步游标
+  int _maxServerEntryId(List<Map<String, dynamic>> items) {
+    var maxId = 0;
+    for (final item in items) {
+      final id = parseInt(item['id'], fallback: 0);
+      if (id > maxId) maxId = id;
+    }
+    return maxId;
   }
 
   _ServerBatch _normalizeServerBatch(List<Map<String, dynamic>> items) {
@@ -508,6 +664,25 @@ class _LogCenterPageState extends State<LogCenterPage> {
     setState(() => _logFontSize = next);
   }
 
+  Future<void> _toggleConsoleFull() async {
+    final next = !(_consoleFull ?? false);
+    try {
+      await Http.put<Map<String, dynamic>>(
+        '/api/auth/logs/console',
+        data: {'enabled': next},
+        headers: const {noToastHeader: '1'},
+      );
+      if (!mounted) return;
+      setState(() => _consoleFull = next);
+      Toast.success(next ? '已开启全量日志输出(DEBUG)' : '已关闭全量日志输出');
+    } catch (e) {
+      Toast.error('切换全量输出失败');
+      if (mounted) {
+        setState(() => _error = '切换全量输出失败: $e');
+      }
+    }
+  }
+
   void _clearLogs() {
     setState(() {
       if (_source == _LogPageSource.app) {
@@ -549,6 +724,7 @@ class _LogCenterPageState extends State<LogCenterPage> {
   }
 
   List<_IndexedLine> get _filteredLines {
+    _trackNewLogs();
     final lines = _activeLines;
     if (_filter == _FilterLevel.all) {
       return List.generate(lines.length, (index) => _IndexedLine(index, lines[index]));
@@ -616,11 +792,21 @@ class _LogCenterPageState extends State<LogCenterPage> {
                 Expanded(
                   child: _loadingInitial
                       ? _buildLoading(context)
-                      : EasyRefresh(
-                          header: appRefreshHeader(context),
-                          onRefresh: _hasOlder ? _loadOlder : null,
-                          onLoad: _loadLatest,
-                          child: _buildLogList(context),
+                      : Stack(
+                          children: [
+                            EasyRefresh(
+                              header: appRefreshHeader(context),
+                              onRefresh: _hasOlder ? _loadOlder : null,
+                              onLoad: _loadLatest,
+                              child: _buildLogList(context),
+                            ),
+                            if (!_following && _newLogCount > 0)
+                              Positioned(
+                                right: 16,
+                                bottom: 16,
+                                child: _buildNewLogPill(context),
+                              ),
+                          ],
                         ),
                 ),
                 _buildToolbar(context),
@@ -804,6 +990,38 @@ class _LogCenterPageState extends State<LogCenterPage> {
     );
   }
 
+  Widget _buildNewLogPill(BuildContext context) {
+    final colors = _LogPalette.of(context);
+    return GestureDetector(
+      onTap: _jumpToBottom,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: colors.primary,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: [BoxShadow(color: colors.primary.withValues(alpha: 0.35), blurRadius: 8, offset: const Offset(0, 2))],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(LucideIcons.chevronDown, size: 13, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              '$_newLogCount 条新日志',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildLine(BuildContext context, _IndexedLine item) {
     final colors = _LogPalette.of(context);
     final color = _getLevelColor(context, item.line);
@@ -811,9 +1029,14 @@ class _LogCenterPageState extends State<LogCenterPage> {
     final indexWidth = (_logFontSize * 3).clamp(28.0, 48.0).toDouble();
     final tagFontSize = (_logFontSize - 2).clamp(7.0, 12.0).toDouble();
 
-    return Container(
-      color: isLast ? color.withValues(alpha: 0.05) : null,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2.5),
+    return GestureDetector(
+      onLongPress: () {
+        Clipboard.setData(ClipboardData(text: item.line));
+        Toast.success('已复制该行日志');
+      },
+      child: Container(
+        color: isLast ? color.withValues(alpha: 0.05) : null,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2.5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -862,6 +1085,7 @@ class _LogCenterPageState extends State<LogCenterPage> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -888,6 +1112,13 @@ class _LogCenterPageState extends State<LogCenterPage> {
                   _toolBtn(context, icon: Icons.copy_rounded, label: '复制', onTap: _copyAll),
                   _toolBtn(context, icon: LucideIcons.share2, label: '分享', onTap: _shareLogs),
                   _toolBtn(context, icon: LucideIcons.trash2, label: '清空', onTap: _clearLogs),
+                  _toolBtn(
+                    context,
+                    icon: LucideIcons.terminal,
+                    label: '全量输出',
+                    active: _consoleFull ?? false,
+                    onTap: _toggleConsoleFull,
+                  ),
                   _toolBtn(context, icon: LucideIcons.refreshCw, label: '重载', onTap: _refreshCurrentSource),
                 ],
               ),
@@ -898,8 +1129,15 @@ class _LogCenterPageState extends State<LogCenterPage> {
     );
   }
 
-  Widget _toolBtn(BuildContext context, {required IconData icon, required String label, required VoidCallback onTap}) {
+  Widget _toolBtn(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
     final colors = _LogPalette.of(context);
+    final color = active ? colors.primary : colors.muted;
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -908,9 +1146,9 @@ class _LogCenterPageState extends State<LogCenterPage> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 12, color: colors.muted),
+            Icon(icon, size: 12, color: color),
             const SizedBox(width: 4),
-            Text(label, style: TextStyle(color: colors.muted, fontSize: 10)),
+            Text(label, style: TextStyle(color: color, fontSize: 10)),
           ],
         ),
       ),
@@ -1133,6 +1371,7 @@ class _ServerLogPage {
   final int limit;
   final int offset;
   final String level;
+  final int? lastId;
 
   const _ServerLogPage({
     required this.items,
@@ -1140,6 +1379,7 @@ class _ServerLogPage {
     required this.limit,
     required this.offset,
     required this.level,
+    this.lastId,
   });
 }
 
