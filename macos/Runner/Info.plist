@@ -28,5 +28,8 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- 关闭 Impeller 渲染引擎，回退 Skia，规避黑苹果非原生 GPU 驱动下的花屏 -->
+	<key>FLTEnableImpeller</key>
+	<false/>
 </dict>
 </plist>
