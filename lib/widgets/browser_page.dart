@@ -5615,6 +5615,11 @@ class _BonusExchangeDialogState extends State<_BonusExchangeDialog> {
       return Container(
         width: 480,
         padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: appSurfaceColor(context, cs.card),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: cs.border),
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -5633,6 +5638,11 @@ class _BonusExchangeDialogState extends State<_BonusExchangeDialog> {
       width: 480,
       constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.7),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      decoration: BoxDecoration(
+        color: appSurfaceColor(context, cs.card),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cs.border),
+      ),
       child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
