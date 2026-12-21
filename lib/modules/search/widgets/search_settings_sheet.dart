@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:harvest/core/theme/app_surface.dart';
 import 'package:harvest/core/utils/feedback/toast.dart';
+import 'package:harvest/modules/ai/service/ai_service.dart';
 import 'package:harvest/widgets/app_sheet.dart';
 import 'package:harvest/widgets/shad_text_field.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
@@ -559,12 +561,14 @@ class _SearchSettingsSheetState extends ConsumerState<SearchSettingsSheet> {
   }
 
   void _saveMaxCount() {
-    SearchSettings(
+    final settings = SearchSettings(
       maxCount: _maxCount,
       sites: _savedSitesEnabled ? _savedStoredSites : const [],
       storedSites: _savedStoredSites,
       sitesEnabled: _savedSitesEnabled,
-    ).save(clearDraft: false);
+    )..save(clearDraft: false);
+    // 同步到数据库 ai_search_sites，供 AI 种子搜索直接读取
+    unawaited(AiService.saveSearchSites(settings.sites).catchError((_) => const <String>[]));
   }
 
   void _updateSiteDraft() {
