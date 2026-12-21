@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:harvest/core/theme/app_surface.dart';
 import 'package:harvest/core/utils/utils.dart';
@@ -12,13 +11,10 @@ import 'package:harvest/widgets/debug_theme_button.dart';
 import 'package:harvest/widgets/escape_back_scope.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
-import '../../widgets/browser_page.dart';
 import '../news/douban/model/search_result.dart';
 import '../news/douban/service/douban_service.dart';
-import '../news/douban/widgets/douban_detail_sheet.dart';
 import '../news/tmdb/model/media_item.dart';
 import '../news/tmdb/service/tmdb_service.dart';
-import '../news/tmdb/widgets/tmdb_detail_sheet.dart';
 import '../shell/provider/screenshot_provider.dart';
 import '../site/model/site_info.dart';
 import '../site/provider/site_provider.dart';
@@ -27,7 +23,9 @@ import 'model/search_mode.dart';
 import 'model/search_settings.dart';
 import 'model/search_torrent_info.dart';
 import 'provider/resource_search_provider.dart';
+import 'service/resource_search_service.dart';
 import 'widgets/downloader_select_sheet.dart';
+import 'widgets/search_result_cards.dart';
 import 'widgets/search_bar.dart';
 import 'widgets/search_settings_sheet.dart';
 
@@ -222,6 +220,7 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusNode.requestFocus();
         _bindActiveScrollController();
+        _restoreLastSearchBatch();
       });
     }
   }
@@ -369,6 +368,24 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
     ref
         .read(resourceSearchProvider.notifier)
         .search(q, maxCount: settings.maxCount, sites: _normalizedSearchSiteIds(settings.sites));
+  }
+
+  /// 恢复上次会话的搜索结果（从搜索历史读取最近一批）。
+  Future<void> _restoreLastSearchBatch() async {
+    try {
+      final batches = await fetchSearchHistory(limit: 1);
+      if (!mounted) return;
+      if (batches.isEmpty) return;
+      final state = ref.read(resourceSearchProvider);
+      if (state.results.isNotEmpty || state.searching || state.query.isNotEmpty) return;
+      final batch = batches.first;
+      if (batch.sites.every((s) => s.torrents.isEmpty)) return;
+      ref.read(resourceSearchProvider.notifier).restoreBatch(batch);
+      _setModeQuery(SearchMode.resource, batch.keyword);
+      _setModeSubmittedQuery(SearchMode.resource, batch.keyword);
+    } catch (_) {
+      // 恢复失败静默忽略，不影响页面正常使用
+    }
   }
 
   void _switchMode(SearchMode mode) {
@@ -845,275 +862,13 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
     );
   }
 
-  Widget _buildPosterWithBadge({
-    required BuildContext context,
-    required String imageUrl,
-    required String source,
-    required Color color,
-    Map<String, String>? headers,
-  }) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: SizedBox(
-        width: 46,
-        height: 69,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: imageUrl.isNotEmpty
-                  ? CachedNetworkImage(
-                      imageUrl: imageUrl,
-                      fit: BoxFit.cover,
-                      httpHeaders: headers,
-                      placeholder: (_, _) => const Center(
-                        child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 1.5)),
-                      ),
-                      errorWidget: (_, _, _) => _posterPh(context),
-                    )
-                  : _posterPh(context),
-            ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1.5),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.85),
-                  borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(3)),
-                ),
-                child: Text(
-                  source,
-                  style: const TextStyle(fontSize: 7.5, color: Colors.white, fontWeight: FontWeight.w700, height: 1),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildTmdbTile(BuildContext context, MediaItem item) {
     _debugTmdbItem('tile', item);
-    final posterUrl = TmdbService.imageUrl(item.posterPath, size: 'w92');
-    AppLogger.debug(
-      '[Search][media][TMDB][tile] display title="${item.title}" '
-      'subtitleDate="${item.releaseDate}" posterUrl="$posterUrl"',
-    );
-    return _searchResultTile(
-      leading: _buildPosterWithBadge(context: context, imageUrl: posterUrl, source: 'TMDB', color: Colors.blue),
-      title: item.title,
-      subtitle: _tmdbSubtitle(context, item),
-      trailing: IconButton.ghost(
-        icon: Icon(LucideIcons.search, size: 16, color: Theme.of(context).colorScheme.primary),
-        onPressed: () => _goResourceSearch(item.title),
-      ),
-      onTap: () => openTmdbDetail(context, item),
-    );
-  }
-
-  Widget _tmdbSubtitle(BuildContext context, MediaItem item) {
-    AppLogger.debug(
-      '[Search][media][TMDB][subtitle] '
-      'id=${item.id} date="${item.releaseDate}" vote=${item.voteAverage} type=${item.mediaType}',
-    );
-    return Row(
-      children: [
-        if (item.releaseDate.isNotEmpty)
-          Text(
-            item.releaseDate,
-            style: Theme.of(context).typography.xSmall.copyWith(color: Theme.of(context).colorScheme.mutedForeground),
-          ),
-        if (item.voteAverage != null && item.voteAverage! > 0) ...[
-          const SizedBox(width: 6),
-          Icon(LucideIcons.star, size: 12, color: Colors.amber),
-          const SizedBox(width: 2),
-          Text(
-            item.voteAverage!.toStringAsFixed(1),
-            style: Theme.of(context).typography.xSmall.copyWith(color: Theme.of(context).colorScheme.mutedForeground),
-          ),
-        ],
-        if (item.mediaType.isNotEmpty) ...[
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
-            decoration: BoxDecoration(
-              color: (item.mediaType == 'movie' ? Colors.blue : Colors.purple).withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(2),
-            ),
-            child: Text(
-              item.mediaType == 'movie' ? '电影' : '剧集',
-              style: TextStyle(
-                fontSize: 9,
-                color: item.mediaType == 'movie' ? Colors.blue : Colors.purple,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
+    return buildTmdbTile(context, item, onSearchResource: () => _goResourceSearch(item.title));
   }
 
   Widget _buildDoubanTile(BuildContext context, DoubanSearchResult item) {
-    final target = item.target;
-    final hasRating = target.rating.value > 0;
-    final ratingText = hasRating ? target.rating.value.toStringAsFixed(1) : '';
-    final subjectId = target.id.isNotEmpty ? target.id : item.targetId;
-    final isTv = item.targetType == 'tv';
-
-    return _searchResultTile(
-      leading: _buildPosterWithBadge(
-        context: context,
-        imageUrl: target.coverUrl,
-        source: '豆瓣',
-        color: Colors.green,
-        headers: const {'Referer': 'https://movie.douban.com/'},
-      ),
-      title: target.title,
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              if (target.year.isNotEmpty)
-                Text(
-                  target.year,
-                  style: Theme.of(
-                    context,
-                  ).typography.xSmall.copyWith(color: Theme.of(context).colorScheme.mutedForeground),
-                ),
-              if (ratingText.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Icon(LucideIcons.star, size: 11, color: Colors.amber),
-                const SizedBox(width: 2),
-                Text(
-                  ratingText,
-                  style: Theme.of(context).typography.xSmall.copyWith(
-                    color: Theme.of(context).colorScheme.mutedForeground,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-              if (item.typeName.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
-                  decoration: BoxDecoration(
-                    color: (isTv ? Colors.purple : Colors.blue).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                  child: Text(
-                    item.typeName,
-                    style: TextStyle(
-                      fontSize: 9,
-                      color: isTv ? Colors.purple : Colors.blue,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-              if (target.hasLinewatch) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                  child: const Text(
-                    '可播放',
-                    style: TextStyle(fontSize: 9, color: Colors.green, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (target.cardSubtitle.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(
-              target.cardSubtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).typography.xSmall.copyWith(
-                color: Theme.of(context).colorScheme.mutedForeground.withValues(alpha: 0.6),
-                fontSize: 10,
-              ),
-            ),
-          ],
-          if (!hasRating && target.nullRatingReason.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                target.nullRatingReason,
-                style: Theme.of(context).typography.xSmall.copyWith(
-                  color: Theme.of(context).colorScheme.mutedForeground.withValues(alpha: 0.4),
-                  fontSize: 10,
-                  fontStyle: FontStyle.italic,
-                ),
-              ),
-            ),
-        ],
-      ),
-      trailing: IconButton.ghost(
-        icon: Icon(LucideIcons.search, size: 16, color: Theme.of(context).colorScheme.primary),
-        onPressed: () => _goResourceSearch(target.title),
-      ),
-      onTap: () {
-        if (subjectId.isNotEmpty) openDoubanDetail(context, subjectId);
-      },
-    );
-  }
-
-  Widget _posterPh(BuildContext ctx) => Container(
-    color: Theme.of(ctx).colorScheme.muted,
-    child: Center(
-      child: Icon(LucideIcons.film, size: 20, color: Theme.of(ctx).colorScheme.mutedForeground.withValues(alpha: 0.3)),
-    ),
-  );
-
-  Widget _searchResultTile({
-    required Widget leading,
-    required String title,
-    required Widget subtitle,
-    required Widget trailing,
-    required VoidCallback onTap,
-  }) {
-    final typo = Theme.of(context).typography;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          child: Row(
-            children: [
-              leading,
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: typo.small.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 3),
-                    subtitle,
-                  ],
-                ),
-              ),
-              trailing,
-            ],
-          ),
-        ),
-      ),
-    );
+    return buildDoubanTile(context, item, onSearchResource: () => _goResourceSearch(item.target.title));
   }
 
   // ═══════════════════════════════════════════════
@@ -1791,157 +1546,16 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
     return siteId;
   }
 
-  /// 统计中日韩字符数
-  int _cjkCount(String text) {
-    return text.runes.where((r) => (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF)).length;
-  }
-
-  /// 中文多的那条做主标题，副标题固定用另一条
-  (String, String) _torrentDisplayTitles(SearchTorrentInfo item) {
-    final title = item.title.trim();
-    final subtitle = item.subtitle.trim();
-    if (title.isEmpty) return (subtitle, '');
-    if (subtitle.isEmpty) return (title, '');
-    if (_cjkCount(subtitle) > _cjkCount(title)) return (subtitle, title);
-    return (title, subtitle);
-  }
-
   Widget _buildTorrentCard(SearchTorrentInfo item) {
-    final cs = Theme.of(context).colorScheme;
-    final typo = Theme.of(context).typography;
-    final (displayTitle, displaySubtitle) = _torrentDisplayTitles(item);
-
     final site = _siteFor(item.siteId);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return buildTorrentCard(
+      context,
+      item,
+      siteCookie: site?.cookie,
+      siteLocalStorage: site?.localStorage,
+      siteUserAgent: site?.userAgent,
+      siteId: site?.site ?? item.siteId,
       onTap: () => _onTorrentTap(item),
-      onLongPress: () => BrowserPage.open(
-        context,
-        url: item.detailUrl,
-        title: item.title,
-        cookie: site?.cookie,
-        localStorage: site?.localStorage,
-        userAgent: site?.userAgent,
-        siteId: site?.site ?? item.siteId,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    displayTitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: typo.small.copyWith(color: cs.foreground, fontWeight: FontWeight.w600),
-                  ),
-                  if (displaySubtitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      displaySubtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: typo.xSmall.copyWith(color: cs.mutedForeground.withValues(alpha: 0.6), fontSize: 10),
-                    ),
-                  ],
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 2,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        formatBytes(item.size),
-                        style: typo.xSmall.copyWith(fontWeight: FontWeight.w600, color: cs.foreground),
-                      ),
-                      _seedRow(item),
-                      _badge(item.siteId, cs.primary),
-                      if (item.category.isNotEmpty && item.category != '无分类')
-                        _badge(_categoryLabel(item.category), cs.mutedForeground),
-                      if (!item.hr) _badge('HR', Colors.orange),
-                      if (item.saleStatus.isNotEmpty && item.saleStatus != '无优惠') _badge(item.saleStatus, Colors.green),
-                      if (item.published.isNotEmpty) _publishedTimeText(item.published, cs),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            IconButton.ghost(
-              icon: Icon(LucideIcons.download, size: 16, color: cs.primary),
-              onPressed: () => _onTorrentTap(item),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _publishedTimeText(String value, ColorScheme cs) {
-    final parsed = parseFlexibleLocalDateTime(value);
-    final label = parsed == null ? value : _formatRelativePublishedTime(parsed);
-    final tooltip = parsed == null ? value : formatDateTimeSecond(parsed.toLocal());
-
-    return Tooltip(
-      tooltip: (context) => Text(tooltip),
-      child: Text(label, style: TextStyle(fontSize: 10, color: cs.mutedForeground.withValues(alpha: 0.5))),
-    );
-  }
-
-  String _formatRelativePublishedTime(DateTime time) {
-    final diff = DateTime.now().difference(time.toLocal());
-    final future = diff.isNegative;
-    final duration = future ? diff.abs() : diff;
-    final suffix = future ? '后' : '前';
-
-    if (duration.inDays >= 365) return '${duration.inDays ~/ 365}年$suffix';
-    if (duration.inDays >= 30) return '${duration.inDays ~/ 30}个月$suffix';
-    if (duration.inDays > 0) return '${duration.inDays}天$suffix';
-    if (duration.inHours > 0) return '${duration.inHours}小时$suffix';
-    if (duration.inMinutes > 0) return '${duration.inMinutes}分钟$suffix';
-    return '刚刚';
-  }
-
-  Widget _seedRow(SearchTorrentInfo item) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(LucideIcons.arrowUp, size: 10, color: Colors.green),
-        const SizedBox(width: 1),
-        Text(
-          '${item.seeders}',
-          style: const TextStyle(fontSize: 10, color: Colors.green, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(width: 4),
-        const Icon(LucideIcons.arrowDown, size: 10, color: Colors.red),
-        const SizedBox(width: 1),
-        Text(
-          '${item.leechers}',
-          style: const TextStyle(fontSize: 10, color: Colors.red, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(width: 4),
-        Icon(LucideIcons.check, size: 10, color: Colors.gray.shade500),
-        const SizedBox(width: 1),
-        Text(
-          '${item.completers}',
-          style: TextStyle(fontSize: 10, color: Colors.gray.shade500, fontWeight: FontWeight.w600),
-        ),
-      ],
-    );
-  }
-
-  Widget _badge(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-      decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(3)),
-      child: Text(
-        text,
-        style: TextStyle(fontSize: 9, color: color, fontWeight: FontWeight.w600),
-      ),
     );
   }
 

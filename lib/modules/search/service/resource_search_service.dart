@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:harvest/core/http/http.dart';
 import 'package:harvest/core/utils/utils.dart';
+
+import '../model/search_history_batch.dart';
 
 /// SSE 搜索服务平台分发入口:
 /// - 原生平台(iOS/Android/macOS/Windows/Linux)走 dart:io HttpClient 实现
@@ -54,4 +57,16 @@ SearchEvent? parseLine(String line) {
     );
     return null;
   }
+}
+
+/// 读取搜索历史批次（search_history 表，按时间倒序）。
+Future<List<SearchHistoryBatch>> fetchSearchHistory({int limit = 100}) async {
+  final data = await Http.get<List<dynamic>>(
+    '/api/mysite/search_history',
+    queryParameters: {'limit': limit},
+  );
+  return data
+      .whereType<Map>()
+      .map((e) => SearchHistoryBatch.fromJson(Map<String, dynamic>.from(e)))
+      .toList();
 }

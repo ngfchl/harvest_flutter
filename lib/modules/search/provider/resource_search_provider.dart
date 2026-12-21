@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import '../model/search_history_batch.dart';
 import '../model/search_torrent_info.dart';
 import '../service/resource_search_service.dart';
 
@@ -120,6 +121,23 @@ class ResourceSearchNotifier extends StateNotifier<ResourceSearchState> {
   void clear() {
     _subscription?.cancel();
     state = const ResourceSearchState();
+  }
+
+  /// 恢复上次搜索批次（从搜索历史 search_history 表读取）。
+  void restoreBatch(SearchHistoryBatch batch) {
+    _subscription?.cancel();
+    final results = <SearchTorrentInfo>[];
+    for (final site in batch.sites) {
+      results.addAll(site.torrents);
+    }
+    state = ResourceSearchState(
+      searching: false,
+      query: batch.keyword,
+      results: results,
+      messages: [
+        SearchMessage('已恢复搜索「${batch.keyword}」的结果（${results.length} 条种子，来自 ${batch.sites.length} 个站点）'),
+      ],
+    );
   }
 
   @override
