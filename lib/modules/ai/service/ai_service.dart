@@ -9,6 +9,9 @@ class AiService {
 
   static const String _providers = '/api/ai/providers';
   static const String _providerTest = '/api/ai/providers/test';
+  static const String _providerModels = '/api/ai/providers/models';
+  static const String _writeToggle = '/api/ai/providers/write_toggle';
+  static const String _searchSites = '/api/ai/search_sites';
   static const String _chat = '/api/ai/assistant/chat';
   static const String _history = '/api/ai/assistant/history';
   static const String _historyDates = '/api/ai/assistant/history/dates';
@@ -95,6 +98,57 @@ class AiService {
         final data = await Http.post<Map<dynamic, dynamic>>(_providerTest, options: _slowNoToast);
         return AiTestResult.fromJson(Map<String, dynamic>.from(data));
       }, 'AI 测试失败：服务端未返回数据。请确认已填写有效的 API Key，并检查 Base URL 与模型名称');
+
+  /// 快速切换写操作开关（独立于全量配置保存）。
+  ///
+  /// [allow] 为 null 时后端取反当前值；返回切换后的最新状态。
+  static Future<bool> toggleWriteActions({bool? allow}) => _guard(() async {
+        final data = await Http.post<Map<dynamic, dynamic>>(
+          _writeToggle,
+          data: {'allow': ?allow},
+          options: _noToast,
+        );
+        final result = data['allow_write_actions'];
+        return result == true || result == 1 || result == '1' || result == 'true';
+      }, '切换写操作开关失败：服务端未返回数据');
+
+  /// 保存 AI 默认种子搜索站点配置；空列表表示搜索全部启用站点。
+  static Future<List<String>> saveSearchSites(List<String> sites) => _guard(() async {
+        final data = await Http.put<Map<dynamic, dynamic>>(
+          _searchSites,
+          data: {
+            'sites': sites.map((e) => int.tryParse(e) ?? e).toList(),
+          },
+          options: _noToast,
+        );
+        final result = data['sites'];
+        if (result is List) {
+          return result.map((e) => e.toString()).toList();
+        }
+        return sites;
+      }, '保存 AI 默认搜索站点失败：服务端未返回数据');
+
+  /// 拉取 Provider 侧可用模型列表（用于配置页下拉选择）。
+  ///
+  /// [provider]/[baseUrl]/[apiKey] 为可选临时覆盖，未提供时后端回退已保存配置，
+  /// 便于在保存前用表单当前值预览模型列表。
+  static Future<List<String>> fetchModels({String? provider, String? baseUrl, String? apiKey}) =>
+      _guard(() async {
+        final data = await Http.get<Map<dynamic, dynamic>>(
+          _providerModels,
+          queryParameters: {
+            if (provider != null && provider.trim().isNotEmpty) 'provider': provider.trim(),
+            if (baseUrl != null && baseUrl.trim().isNotEmpty) 'base_url': baseUrl.trim(),
+            if (apiKey != null && apiKey.trim().isNotEmpty) 'api_key': apiKey.trim(),
+          },
+          options: _noToast,
+        );
+        final models = data['models'];
+        if (models is List) {
+          return models.map((e) => e.toString()).where((e) => e.trim().isNotEmpty).toList();
+        }
+        return const <String>[];
+      }, '获取 AI 模型列表失败：服务端未返回数据。请检查 API Key 与 Base URL 是否有效');
 
   static Future<AiChatResult> chat(String message, {String system = ''}) => _guard(() async {
         final data = await Http.post<Map<dynamic, dynamic>>(

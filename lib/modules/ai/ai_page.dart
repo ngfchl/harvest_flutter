@@ -11,15 +11,27 @@ import 'package:harvest/widgets/app_dialog.dart';
 import 'package:harvest/widgets/app_sheet.dart';
 import 'package:harvest/widgets/app_header_layout.dart';
 import 'package:harvest/widgets/escape_back_scope.dart';
-import 'package:harvest/modules/rss/widgets/rss_common.dart';
 import 'package:harvest/widgets/shad_text_field.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
+import 'package:harvest/modules/download/widgets/push_torrent_sheet.dart';
+import 'package:harvest/modules/news/douban/model/search_result.dart';
+import 'package:harvest/modules/news/douban/service/douban_service.dart';
+import 'package:harvest/modules/news/tmdb/model/media_item.dart';
+import 'package:harvest/modules/news/tmdb/service/tmdb_service.dart';
+import 'package:harvest/modules/search/model/search_history_batch.dart';
+import 'package:harvest/modules/search/model/search_torrent_info.dart';
+import 'package:harvest/modules/search/service/resource_search_service.dart';
+import 'package:harvest/modules/search/widgets/downloader_select_sheet.dart';
+import 'package:harvest/modules/site/model/site_info.dart';
+import 'package:harvest/modules/site/provider/site_provider.dart';
+import 'package:harvest/modules/search/widgets/search_result_cards.dart';
 import 'model/ai_models.dart';
 import 'model/ai_presets.dart';
 import 'model/ai_quick_commands.dart';
 import 'provider/ai_provider.dart';
 import 'service/ai_service.dart';
+import 'service/ai_stream_service.dart';
 
 /// AI 管理页：助手 / 配置 / 诊断 / 用量。
 class AiPage extends ConsumerStatefulWidget {
@@ -31,6 +43,7 @@ class AiPage extends ConsumerStatefulWidget {
 
 class _AiPageState extends ConsumerState<AiPage> {
   int _tabIndex = 0;
+  final GlobalKey<_AssistantTabState> _assistantTabKey = GlobalKey();
 
   static const _tabs = ['AI 助手', 'AI 配置', '状态诊断', '调用用量'];
 
@@ -47,7 +60,10 @@ class _AiPageState extends ConsumerState<AiPage> {
               children: [
                 SafeArea(
                   bottom: false,
-                  child: _AiHeader(onBack: () => Navigator.of(context).pop()),
+                  child: _AiHeader(
+                    onBack: () => Navigator.of(context).pop(),
+                    onReload: () => _assistantTabKey.currentState?.reloadAll(),
+                  ),
                 ),
                 Container(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
@@ -67,8 +83,8 @@ class _AiPageState extends ConsumerState<AiPage> {
                 Expanded(
                   child: IndexedStack(
                     index: _tabIndex,
-                    children: const [
-                      _AssistantTab(),
+                    children: [
+                      _AssistantTab(key: _assistantTabKey),
                       _ConfigTab(),
                       _DiagnosticsTab(),
                       _UsageTab(),
@@ -89,7 +105,10 @@ class _AiPageState extends ConsumerState<AiPage> {
 class _AiHeader extends ConsumerWidget {
   final VoidCallback onBack;
 
-  const _AiHeader({required this.onBack});
+  /// 重载按钮：刷新 AI 配置并重新加载对话内容。
+  final VoidCallback onReload;
+
+  const _AiHeader({required this.onBack, required this.onReload});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -128,9 +147,57 @@ class _AiHeader extends ConsumerWidget {
             ),
           ),
           IconButton.ghost(
-            onPressed: () => ref.read(aiConfigProvider.notifier).refresh(),
+            onPressed: () {
+              ref.read(aiConfigProvider.notifier).refresh();
+              onReload();
+            },
             icon: const Icon(LucideIcons.refreshCw, size: 16),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 右侧栏「允许写操作」切换卡片（默认关闭，基于 write_toggle 快速接口）。
+class _WriteActionPanelCard extends ConsumerStatefulWidget {
+  const _WriteActionPanelCard();
+
+  @override
+  ConsumerState<_WriteActionPanelCard> createState() => _WriteActionPanelCardState();
+}
+
+class _WriteActionPanelCardState extends ConsumerState<_WriteActionPanelCard> {
+  bool _saving = false;
+
+  Future<void> _toggle(bool v) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final allow = await AiService.toggleWriteActions(allow: v);
+      if (!mounted) return;
+      await ref.read(aiConfigProvider.notifier).refresh();
+      Toast.success(allow ? '已允许 AI 写操作' : '已关闭 AI 写操作');
+    } catch (e) {
+      if (mounted) Toast.error(e.toString().replaceFirst(RegExp(r'^Exception: '), ''));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final config = ref.watch(aiConfigProvider).value;
+    final allow = config?.allowWriteActions ?? false;
+    return _PanelCard(
+      title: '权限控制',
+      icon: LucideIcons.shield,
+      child: Row(
+        children: [
+          const Expanded(
+            child: Text('允许写操作', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          Switch(value: allow, onChanged: _saving ? null : _toggle),
         ],
       ),
     );
@@ -146,17 +213,21 @@ class _ChatBubble {
   final AiContextSnapshot? context;
   final DateTime createdAt;
 
+  /// 结构化数据卡片（影视列表/种子列表）。
+  final Widget? attachment;
+
   const _ChatBubble({
     required this.role,
     required this.content,
     this.status = 'done',
     this.context,
     required this.createdAt,
+    this.attachment,
   });
 }
 
 class _AssistantTab extends ConsumerStatefulWidget {
-  const _AssistantTab();
+  const _AssistantTab({super.key});
 
   @override
   ConsumerState<_AssistantTab> createState() => _AssistantTabState();
@@ -181,6 +252,16 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
   bool _loadingMore = false;
   String? _historyError;
 
+  /// 流式问答：当前流订阅与是否已收到过增量。
+  StreamSubscription<AiStreamEvent>? _streamSub;
+  bool _streamHasDelta = false;
+
+  /// 流式搜索逐站点累积的结果（site_search 事件）。
+  final List<SearchHistorySite> _streamSites = <SearchHistorySite>[];
+
+  /// 流式搜索的推荐分组（search_recommend 事件）。
+  AiSearchRecommend? _lastRecommend;
+
   static const _maxInput = 4000;
   static const _pageSize = 20;
 
@@ -195,6 +276,9 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
 
   @override
   void dispose() {
+    _streamSub?.cancel();
+    _streamSub = null;
+    AiStreamService.abort();
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _scrollCtrl.dispose();
@@ -224,6 +308,9 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
     await _loadFirstPage(date: null);
   }
 
+  /// 重新加载对话内容（头部重载按钮）。
+  Future<void> reloadAll() => _loadFirstPage(date: null);
+
   /// 加载某天最新一页；date 为 null 表示当天。
   Future<void> _loadFirstPage({String? date}) async {
     setState(() {
@@ -232,8 +319,13 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
     });
     try {
       final page = await AiService.fetchHistory(date: date, cursor: 0, limit: _pageSize);
+      // 拉取搜索历史批次，恢复对话中的搜索结果卡片
+      List<SearchHistoryBatch> batches = const [];
+      try {
+        batches = await fetchSearchHistory(limit: 50);
+      } catch (_) {}
       if (!mounted) return;
-      final bubbles = page.items.reversed.map(_bubbleFromHistory).toList();
+      final bubbles = _buildHistoryBubbles(page.items.reversed.toList(), batches);
       setState(() {
         _messages
           ..clear()
@@ -303,7 +395,7 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
   /// 回到最新（当天）记录。
   Future<void> _backToLatest() => _loadFirstPage(date: null);
 
-  _ChatBubble _bubbleFromHistory(AiChatHistoryItem item) => _ChatBubble(
+  _ChatBubble _bubbleFromHistory(AiChatHistoryItem item, {Widget? attachment}) => _ChatBubble(
         role: item.role,
         content: item.content,
         status: item.status.isEmpty ? 'done' : item.status,
@@ -315,7 +407,86 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
             ? item.context
             : null,
         createdAt: DateTime.tryParse(item.createdAt.replaceAll(' ', 'T')) ?? DateTime.now(),
+        attachment: attachment,
       );
+
+  /// 从用户消息提取种子搜索关键词（非种子搜索意图返回 null）。
+  String? _torrentKeywordOf(String text) {
+    final m = RegExp(r'搜索(?:种子|资源)[:：]?\s*(.*)').firstMatch(text);
+    if (m == null) return null;
+    final kw = m.group(1)?.trim() ?? '';
+    return kw.isEmpty ? null : kw;
+  }
+
+  /// 与资源搜索页一致的种子列表项卡片（带站点上下文：Cookie/UA/本地存储）。
+  Widget _chatTorrentCard(SearchTorrentInfo item) {
+    final site = _siteFor(item.siteId);
+    return buildTorrentCard(
+      context,
+      item,
+      siteCookie: site?.cookie,
+      siteLocalStorage: site?.localStorage,
+      siteUserAgent: site?.userAgent,
+      siteId: site?.site ?? item.siteId,
+      onTap: () => _onTorrentTapInChat(item),
+    );
+  }
+
+  SiteInfo? _siteFor(String siteId) {
+    final sites = ref.read(siteInfoListProvider).value ?? [];
+    for (final site in sites) {
+      if (site.id.toString() == siteId || site.site == siteId) return site;
+    }
+    return null;
+  }
+
+  /// 由搜索批次构建种子列表卡片（按详情链接去重、做种数降序）。
+  Widget? _torrentAttachmentFromBatch(SearchHistoryBatch batch) {
+    final merged = <SearchTorrentInfo>[];
+    final seen = <String>{};
+    for (final s in batch.sites) {
+      for (final t in s.torrents) {
+        final key = t.detailUrl.isNotEmpty ? t.detailUrl : t.title;
+        if (!seen.add(key)) continue;
+        merged.add(t);
+      }
+    }
+    if (merged.isEmpty) return null;
+    merged.sort((a, b) => b.seeders.compareTo(a.seeders));
+    return AiTorrentListCard(
+      items: merged,
+      onTorrentTap: _onTorrentTapInChat,
+      itemBuilder: (context, item) => _chatTorrentCard(item),
+    );
+  }
+
+  /// 由历史记录构建气泡：用户消息命中种子搜索意图时，
+  /// 按关键词匹配搜索历史批次，把结果列表还原到随后的助手消息上。
+  List<_ChatBubble> _buildHistoryBubbles(List<AiChatHistoryItem> items, List<SearchHistoryBatch> batches) {
+    if (batches.isEmpty) return items.map(_bubbleFromHistory).toList();
+    // 批次按时间倒序，首个即该关键词最新一次搜索
+    final byKeyword = <String, SearchHistoryBatch>{};
+    for (final b in batches) {
+      if (b.keyword.isNotEmpty) byKeyword.putIfAbsent(b.keyword, () => b);
+    }
+    final bubbles = <_ChatBubble>[];
+    String? pendingKeyword;
+    for (final item in items) {
+      if (item.role == 'user') {
+        pendingKeyword = _torrentKeywordOf(item.content);
+        bubbles.add(_bubbleFromHistory(item));
+        continue;
+      }
+      Widget? attachment;
+      if (item.role == 'assistant' && pendingKeyword != null) {
+        final batch = byKeyword[pendingKeyword];
+        if (batch != null) attachment = _torrentAttachmentFromBatch(batch);
+      }
+      pendingKeyword = null;
+      bubbles.add(_bubbleFromHistory(item, attachment: attachment));
+    }
+    return bubbles;
+  }
 
   /// 选中快速指令：把完整提问填入输入框。
   void _applyCommand(AiQuickCommand cmd) {
@@ -348,12 +519,105 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
     });
   }
 
-  /// 直接发送一条快速指令（点击 chips 时调用）。
-  void _sendCommand(AiQuickCommand cmd) {
-    _sendMessage(cmd.prompt);
+  /// 流式增量时的高频滚动：直接跳到底部，避免动画排队。
+  void _jumpToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollCtrl.hasClients) return;
+      _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+    });
   }
 
   Future<void> _send() => _sendMessage(_inputCtrl.text);
+
+  // ───────── 结构化意图：影视 / 种子 ─────────
+
+  /// 识别消息意图，决定是否同源拉取结构化列表（影视）。
+  /// 种子搜索结果由后端 site_search 事件逐站点推送，不再走意图拉取。
+  _AiIntent? _detectIntent(String text) {
+    if (RegExp(r'豆瓣|tmdb|影视|电影|剧集').hasMatch(text.toLowerCase())) {
+      final m = RegExp(r'[:：]\s*(.*)').firstMatch(text);
+      return _AiIntent(kind: _AiIntentKind.media, keyword: m?.group(1)?.trim() ?? '');
+    }
+    return null;
+  }
+
+  /// 同源拉取结构化数据并生成嵌入卡片。
+  Future<Widget?> _fetchStructuredWidget(_AiIntent intent) async {
+    try {
+      switch (intent.kind) {
+        case _AiIntentKind.torrent:
+          // 种子结果由后端 site_search 事件逐站点推送，无需意图拉取
+          return null;
+        case _AiIntentKind.media:
+          if (intent.keyword.isEmpty) return null;
+          final tmdb = await TmdbService.search(intent.keyword).catchError((e, st) => <MediaItem>[]);
+          final douban = await DoubanService.search(intent.keyword).catchError((e, st) => <DoubanSearchResult>[]);
+          if (tmdb.isEmpty && douban.isEmpty) return null;
+          return AiMediaListCard(
+            tmdb: tmdb,
+            douban: douban,
+            onSearchResource: _searchInChat,
+          );
+      }
+    } catch (e) {
+      AppLogger.warn('[AI] 结构化数据拉取失败：$e');
+      return null;
+    }
+  }
+
+  /// 在对话框内直接执行种子搜索并嵌入结果卡片。
+  void _searchInChat(String keyword) {
+    final kw = keyword.trim();
+    if (kw.isEmpty || _sending) return;
+    _inputCtrl.text = '帮我搜索种子：$kw';
+    _inputFocus.requestFocus();
+    _send();
+  }
+
+  /// 种子卡片点击：打开下载器列表，与资源搜索页逻辑一致。
+  void _onTorrentTapInChat(SearchTorrentInfo item) {
+    showAppSheet(
+      context: context,
+      title: '选择下载器',
+      showDefaultHeader: true,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: DownloaderSelectSheet.desktopWidth),
+      builder: (ctx) => DownloaderSelectSheet(
+        useDefaultHeader: true,
+        onSelected: (downloader) {
+          closeAppSheet(ctx);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            showAppSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              backgroundColor: Colors.transparent,
+              constraints: const BoxConstraints(maxWidth: PushTorrentSheet.desktopWidth),
+              builder: (_) => PushTorrentSheet(torrent: item, downloader: downloader),
+            );
+          });
+        },
+      ),
+    );
+  }
+
+  /// AI 回复渲染完成后，追加结构化列表卡片。
+  void _maybeAppendAttachment(Future<Widget?>? future) {
+    if (future == null) return;
+    future.then((card) {
+      if (card == null || !mounted) return;
+      setState(() {
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: '',
+          attachment: card,
+          createdAt: DateTime.now(),
+        ));
+      });
+      _jumpToEnd();
+    });
+  }
 
   Future<void> _sendMessage(String raw) async {
     final text = raw.trim();
@@ -369,39 +633,262 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
     }
     setState(() {
       _sending = true;
+      _streamHasDelta = false;
+      _streamSites.clear();
+      _lastRecommend = null;
       _messages.add(_ChatBubble(role: 'user', content: text, createdAt: DateTime.now()));
+      // 助手占位气泡：流式 delta 逐段填充
+      _messages.add(_ChatBubble(role: 'assistant', content: '', status: 'sending', createdAt: DateTime.now()));
       _inputCtrl.clear();
     });
     _scrollToEnd();
+
+    final intent = _detectIntent(text);
+    final structuredFuture = intent != null ? _fetchStructuredWidget(intent) : null;
+
+    _streamSub?.cancel();
+    _streamSub = AiStreamService.chat(text).listen(
+      (event) {
+        if (!mounted) return;
+        switch (event.kind) {
+          case AiStreamEventKind.delta:
+            _streamHasDelta = true;
+            _appendDelta(event.content);
+          case AiStreamEventKind.siteSearch:
+            _onSiteSearch(event.site);
+          case AiStreamEventKind.searchRecommend:
+            _onSearchRecommend(event.recommend);
+          case AiStreamEventKind.done:
+            _finalizeDone(event.result);
+            _maybeAppendAttachment(structuredFuture);
+          case AiStreamEventKind.error:
+            _bubbleError(event.message);
+            _maybeAppendAttachment(structuredFuture);
+        }
+      },
+      onError: (Object e) {
+        if (!mounted) return;
+        // 未收到任何增量时降级为普通接口，以获取精确错误信息
+        if (!_streamHasDelta) {
+          _fallbackChat(text).whenComplete(() => _maybeAppendAttachment(structuredFuture));
+        } else {
+          _bubbleError(_errText(e));
+          _maybeAppendAttachment(structuredFuture);
+        }
+      },
+      onDone: () {
+        if (!mounted) return;
+        setState(() {
+          // 流结束时若占位气泡仍在（如仅有 site_search、无 delta/done），正式收尾
+          if (_messages.isNotEmpty &&
+              _messages.last.role == 'assistant' &&
+              _messages.last.status == 'sending') {
+            final last = _messages.removeLast();
+            _messages.add(_ChatBubble(
+              role: 'assistant',
+              content: last.content.isEmpty ? '（本次搜索未返回种子数据）' : last.content,
+              status: 'done',
+              context: last.context,
+              createdAt: last.createdAt,
+              attachment: last.attachment,
+            ));
+          }
+          _sending = false;
+        });
+      },
+    );
+  }
+
+  /// 用户点击停止：断开连接并保留已生成的部分内容。
+  void _stopStreaming() {
+    _streamSub?.cancel();
+    _streamSub = null;
+    AiStreamService.abort();
+    if (!mounted) return;
+    setState(() {
+      if (_messages.isNotEmpty) {
+        final last = _messages.removeLast();
+        final content = last.content.isEmpty ? '（已手动停止，未收到内容）' : last.content;
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: content,
+          status: last.status == 'sending' ? 'done' : last.status,
+          context: last.context,
+          createdAt: last.createdAt,
+        ));
+      }
+      _sending = false;
+    });
+  }
+
+  /// 流式过程中向最后一条助手气泡追加增量文本。
+  void _appendDelta(String content) {
+    if (content.isEmpty) return;
+    _updateStreamingBubble(append: content);
+  }
+
+  /// 收到单站点搜索结果：按站点名合并去重（多轮工具调用会重复推送同一站点），
+  /// 同一站点以最新结果为准，避免卡片/消息重复。
+  void _onSiteSearch(SearchHistorySite? site) {
+    if (site == null) return;
+    final idx = _streamSites.indexWhere((s) => s.site == site.site);
+    if (idx >= 0) {
+      _streamSites[idx] = site;
+    } else {
+      _streamSites.add(site);
+    }
+    _updateStreamingBubble(attachment: _streamAttachments());
+  }
+
+  /// 收到搜索推荐分组（全部站点完成后推送一次）：推荐列表单独追加显示，
+  /// 原有的种子列表卡片保持不动。
+  /// 仅显示精选档位（最佳→首选）；4K/1080P/720P 等分辨率分组保留在完整列表，不作为推荐展示。
+  void _onSearchRecommend(AiSearchRecommend? recommend) {
+    if (recommend == null || recommend.groups.isEmpty) return;
+    const curatedLabels = {'最佳': '首选'};
+    final curated = recommend.groups
+        .where((g) => curatedLabels.containsKey(g.key))
+        .map((g) => MapEntry(curatedLabels[g.key]!, g.value))
+        .toList();
+    if (curated.isEmpty) return;
+    _lastRecommend = AiSearchRecommend(keyword: recommend.keyword, groups: curated);
+    _updateStreamingBubble(attachment: _streamAttachments());
+  }
+
+  /// 流式搜索的附件：原有种子列表 + 推荐列表（各自独立）。
+  Widget? _streamAttachments() {
+    final siteCard = _liveTorrentAttachment();
+    final recommendCard = _buildRecommendCard(_lastRecommend);
+    if (siteCard == null && recommendCard == null) return null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (siteCard != null) ...[
+          siteCard,
+          if (recommendCard != null) const SizedBox(height: 8),
+        ],
+        ?recommendCard,
+      ],
+    );
+  }
+
+  /// 推荐列表卡片（档位徽章即推荐理由，由后端分析生成）。
+  Widget? _buildRecommendCard(AiSearchRecommend? recommend) {
+    if (recommend == null || recommend.groups.isEmpty) return null;
+    return AiTorrentGroupCard(
+      groups: recommend.groups,
+      onTorrentTap: _onTorrentTapInChat,
+      itemBuilder: (context, item) => _chatTorrentCard(item),
+    );
+  }
+
+  /// 流式搜索种子的实时附件卡片：合并全部站点结果（按详情链接去重）、按做种数降序。
+  Widget? _liveTorrentAttachment() {
+    if (_streamSites.isEmpty) return null;
+    final merged = <SearchTorrentInfo>[];
+    final seen = <String>{};
+    for (final s in _streamSites) {
+      for (final t in s.torrents) {
+        final key = t.detailUrl.isNotEmpty ? t.detailUrl : t.title;
+        if (!seen.add(key)) continue;
+        merged.add(t);
+      }
+    }
+    if (merged.isEmpty) return null;
+    merged.sort((a, b) => b.seeders.compareTo(a.seeders));
+    return AiTorrentListCard(
+      items: merged,
+      onTorrentTap: _onTorrentTapInChat,
+      itemBuilder: (context, item) => _chatTorrentCard(item),
+    );
+  }
+
+  /// 更新流式占位气泡（追加文本/刷新附件）。
+  void _updateStreamingBubble({String? append, Widget? attachment}) {
+    setState(() {
+      if (_messages.isEmpty || _messages.last.role != 'assistant') return;
+      final last = _messages.removeLast();
+      _messages.add(_ChatBubble(
+        role: 'assistant',
+        content: append != null ? last.content + append : last.content,
+        status: last.status,
+        context: last.context,
+        createdAt: last.createdAt,
+        attachment: attachment ?? last.attachment,
+      ));
+    });
+    _jumpToEnd();
+  }
+
+  /// 用完整结果替换占位气泡并刷新用量。
+  void _finalizeDone(AiChatResult? result) {
+    setState(() {
+      if (_messages.isEmpty) return;
+      final last = _messages.removeLast();
+      if (result != null) {
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: result.text.isEmpty ? '（空回答）' : result.text,
+          context: result.context,
+          createdAt: last.createdAt,
+          attachment: last.attachment,
+        ));
+        _lastContext = result.context;
+      } else {
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: last.content.isEmpty ? '（空回答）' : last.content,
+          status: last.status == 'sending' ? 'done' : last.status,
+          context: last.context,
+          createdAt: last.createdAt,
+        ));
+      }
+    });
+    unawaited(ref.read(aiUsageProvider.notifier).refresh());
+    _jumpToEnd();
+  }
+
+  /// 将占位气泡替换为错误提示。
+  void _bubbleError(String message) {
+    setState(() {
+      if (_messages.isEmpty) return;
+      final last = _messages.removeLast();
+      if (last.role == 'assistant' && last.content.isNotEmpty) {
+        // 已有部分内容：保留原文，再单独追加错误提示
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: last.content,
+          context: last.context,
+          createdAt: last.createdAt,
+        ));
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: message,
+          status: 'error',
+          createdAt: DateTime.now(),
+        ));
+      } else {
+        _messages.add(_ChatBubble(
+          role: 'assistant',
+          content: message,
+          status: 'error',
+          createdAt: DateTime.now(),
+        ));
+      }
+    });
+    _scrollToEnd();
+  }
+
+  /// 流式不可用时降级为普通问答接口。
+  Future<void> _fallbackChat(String text) async {
     try {
       final result = await AiService.chat(text);
       if (!mounted) return;
-      setState(() {
-        _messages.add(
-          _ChatBubble(
-            role: 'assistant',
-            content: result.text,
-            context: result.context,
-            createdAt: DateTime.now(),
-          ),
-        );
-        _lastContext = result.context;
-      });
-      unawaited(ref.read(aiUsageProvider.notifier).refresh());
-      _scrollToEnd();
+      _finalizeDone(result);
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _messages.add(
-          _ChatBubble(
-            role: 'assistant',
-            content: _errText(e),
-            status: 'error',
-            createdAt: DateTime.now(),
-          ),
-        );
-      });
-      _scrollToEnd();
+      _bubbleError(_errText(e));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -501,29 +988,48 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
                     ],
                   ),
                 ),
-              _QuickCommandChips(onPick: _sendCommand, enabled: !_sending && !quotaExhausted),
+              _QuickCommandChips(onPick: _applyCommand, enabled: !_sending && !quotaExhausted),
               if (_commandMatches.isNotEmpty && _inputCtrl.text.trimLeft().startsWith('/'))
                 _CommandSuggestionPanel(matches: _commandMatches, onPick: _applyCommand),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(
-                    child: ShadTextField(
-                      controller: _inputCtrl,
-                      focusNode: _inputFocus,
-                      hintText: '问问 AI，或输入 / 使用快速指令...',
-                      maxLines: 4,
-                      minLines: 1,
-                      enabled: !_sending && !quotaExhausted,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) {
+                    child: Focus(
+                      // 回车发送，Shift+回车换行
+                      onKeyEvent: (node, event) {
+                        if (event is! KeyDownEvent ||
+                            event.logicalKey != LogicalKeyboardKey.enter) {
+                          return KeyEventResult.ignored;
+                        }
+                        if (HardwareKeyboard.instance.isShiftPressed) {
+                          return KeyEventResult.ignored;
+                        }
                         final m = _commandMatches;
                         if (m.isNotEmpty && _inputCtrl.text.trimLeft().startsWith('/')) {
                           _applyCommand(m.first);
                         } else {
                           _send();
                         }
+                        return KeyEventResult.handled;
                       },
+                      child: ShadTextField(
+                        controller: _inputCtrl,
+                        focusNode: _inputFocus,
+                        hintText: '问问 AI，或输入 / 使用快速指令...',
+                        maxLines: 4,
+                        minLines: 1,
+                        enabled: !_sending && !quotaExhausted,
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) {
+                          final m = _commandMatches;
+                          if (m.isNotEmpty && _inputCtrl.text.trimLeft().startsWith('/')) {
+                            _applyCommand(m.first);
+                          } else {
+                            _send();
+                          }
+                        },
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -537,16 +1043,23 @@ class _AssistantTabState extends ConsumerState<_AssistantTab> {
                     icon: const Icon(LucideIcons.eraser, size: 16),
                   ),
                   const SizedBox(width: 4),
-                  Button.primary(
-                    onPressed: _sending || quotaExhausted ? null : _send,
-                    child: _sending
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                          )
-                        : const Text('发送'),
-                  ),
+                  if (_sending)
+                    Button.destructive(
+                      onPressed: _stopStreaming,
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.square, size: 12),
+                          SizedBox(width: 6),
+                          Text('停止'),
+                        ],
+                      ),
+                    )
+                  else
+                    Button.primary(
+                      onPressed: quotaExhausted ? null : _send,
+                      child: const Text('发送'),
+                    ),
                 ],
               ),
             ],
@@ -821,6 +1334,10 @@ class _Bubble extends StatelessWidget {
                     text: bubble.content,
                     isError: isError,
                   ),
+                  if (bubble.attachment != null) ...[
+                    const SizedBox(height: 8),
+                    bubble.attachment!,
+                  ],
                   if (bubble.context != null) ...[
                     const SizedBox(height: 8),
                     _ContextChips(context: bubble.context!),
@@ -1036,6 +1553,8 @@ class _StatusPanel extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        const _WriteActionPanelCard(),
+        const SizedBox(height: 12),
         _PanelCard(
           title: '聊天历史',
           icon: LucideIcons.history,
@@ -1449,6 +1968,19 @@ class _CommandTile extends StatelessWidget {
 
 // ─────────────────── AI 配置 ───────────────────
 
+/// 下拉列表中「获取模型列表」动作的特殊值。
+const String _kModelFetchAction = '__fetch_models__';
+
+/// 聊天消息的结构化数据意图。
+enum _AiIntentKind { torrent, media }
+
+class _AiIntent {
+  final _AiIntentKind kind;
+  final String keyword;
+
+  const _AiIntent({required this.kind, required this.keyword});
+}
+
 class _ConfigTab extends ConsumerStatefulWidget {
   const _ConfigTab();
 
@@ -1475,12 +2007,48 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
 
   String? _presetName;
 
+  /// 通过接口拉取的可用模型列表（用于下拉选择）。
+  final List<String> _modelOptions = <String>[];
+  bool _loadingModels = false;
+  bool _showAdvanced = false;
+  bool _showApiKey = false;
+
+  Future<void> _fetchModels() async {
+    if (_loadingModels) return;
+    setState(() => _loadingModels = true);
+    try {
+      // 表单当前值作为临时覆盖传给后端，便于保存前预览模型列表
+      final models = await AiService.fetchModels(
+        provider: _provider,
+        baseUrl: _baseUrlCtrl.text.trim(),
+        apiKey: _apiKeyCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() => _modelOptions
+        ..clear()
+        ..addAll(models));
+      if (models.isEmpty) {
+        Toast.warning('Provider 未返回任何模型');
+      } else {
+        Toast.success('已获取 ${models.length} 个模型');
+      }
+    } catch (e) {
+      if (mounted) {
+        Toast.error(e.toString().replaceFirst(RegExp(r'^Exception: '), ''));
+      }
+    } finally {
+      if (mounted) setState(() => _loadingModels = false);
+    }
+  }
+
   void _applyPreset(AiPresetService preset) {
     setState(() {
       _presetName = preset.name;
       _provider = preset.provider;
       if (preset.baseUrl.isNotEmpty) _baseUrlCtrl.text = preset.baseUrl;
       if (preset.models.isNotEmpty) _modelCtrl.text = preset.models.first;
+      // Provider/地址已变化，之前拉取的模型列表不再适用
+      _modelOptions.clear();
     });
     if (preset.baseUrl.isNotEmpty) {
       Toast.success('已应用预设：${preset.name}');
@@ -1502,7 +2070,7 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
 
   void _applyConfig(AiConfig c) {
     _baseUrlCtrl.text = c.baseUrl;
-    _apiKeyCtrl.text = '';
+    _apiKeyCtrl.text = c.apiKey;
     _modelCtrl.text = c.model;
     _temperatureCtrl.text = '${c.temperature}';
     _maxTokensCtrl.text = '${c.maxTokens}';
@@ -1550,7 +2118,11 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
     final cs = Theme.of(context).colorScheme;
     final mobile = context.isMobile;
 
-    return ListView(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: ListView(
       padding: EdgeInsets.fromLTRB(mobile ? 12 : 16, 12, mobile ? 12 : 16, 24),
       children: [
         AppSurfaceContainer(
@@ -1659,7 +2231,13 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
                     ),
                   ).call,
                   onChanged: (v) {
-                    if (v != null) setState(() => _provider = v);
+                    if (v != null) {
+                      setState(() {
+                        _provider = v;
+                        // Provider 切换后旧模型列表失效
+                        _modelOptions.clear();
+                      });
+                    }
                   },
                 ),
               ),
@@ -1671,118 +2249,210 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
                 helperText: '必须以 http:// 或 https:// 开头',
               ),
               const SizedBox(height: 12),
-              ShadTextField(
-                controller: _apiKeyCtrl,
-                labelText: 'API Key',
-                hintText: config.apiKey.isNotEmpty ? '已配置（${config.apiKey}）' : '留空则不修改已有密钥',
-                obscureText: true,
-                helperText: '密钥仅保存到后端，前端不做存储',
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: ShadTextField(
+                      controller: _apiKeyCtrl,
+                      labelText: 'API Key',
+                      hintText: 'sk-...',
+                      obscureText: !_showApiKey,
+                      helperText: '保存时留空则不修改已有密钥',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    tooltip: (_) => Text(_showApiKey ? '隐藏密钥' : '显示密钥'),
+                    child: IconButton.ghost(
+                      onPressed: () => setState(() => _showApiKey = !_showApiKey),
+                      icon: Icon(_showApiKey ? LucideIcons.eyeOff : LucideIcons.eye, size: 15),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
+              _label('模型名称'),
               ShadTextField(
                 controller: _modelCtrl,
-                labelText: '模型名称',
-                hintText: '例如：gpt-4o-mini',
+                hintText: '例如：gpt-4o-mini，可直接手动输入',
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: Select<String>(
+                  value: _modelOptions.contains(_modelCtrl.text) ? _modelCtrl.text : null,
+                  placeholder: const Text('点此从接口列表选择模型'),
+                  itemBuilder: (_, _) => Text(
+                    _modelOptions.contains(_modelCtrl.text) ? _modelCtrl.text : '点此从接口列表选择模型',
+                  ),
+                  popupConstraints: const BoxConstraints(maxHeight: 360),
+                  popup: SelectPopup<String>.builder(
+                    searchPlaceholder: const Text('搜索模型...'),
+                    emptyBuilder: (ctx) => Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        '没有匹配的模型',
+                        style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.mutedForeground),
+                      ),
+                    ),
+                    builder: (ctx, query) {
+                      final q = (query ?? '').trim().toLowerCase();
+                      final matched =
+                          _modelOptions.where((m) => q.isEmpty || m.toLowerCase().contains(q)).toList();
+                      return SelectItemList(
+                        children: [
+                          if (q.isEmpty)
+                            SelectItemButton<String>(
+                              value: _kModelFetchAction,
+                              child: _loadingModels
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                    )
+                                  : const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(LucideIcons.refreshCw, size: 13),
+                                        SizedBox(width: 6),
+                                        Text('从接口获取/刷新模型列表'),
+                                      ],
+                                    ),
+                            ),
+                          for (final m in matched) SelectItemButton<String>(value: m, child: Text(m)),
+                        ],
+                      );
+                    },
+                  ).call,
+                  onChanged: (v) {
+                    if (v == null) return;
+                    if (v == _kModelFetchAction) {
+                      _fetchModels();
+                      return;
+                    }
+                    setState(() => _modelCtrl.text = v);
+                  },
+                ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: ShadTextField(
-                      controller: _temperatureCtrl,
-                      labelText: '温度',
-                      hintText: '0.2',
-                      keyboardType: TextInputType.number,
-                      helperText: '0 ~ 2',
-                    ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _showAdvanced ? LucideIcons.chevronDown : LucideIcons.chevronRight,
+                        size: 14,
+                        color: cs.mutedForeground,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '高级选项',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: cs.mutedForeground),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '温度 · 超时 · 并发 · 额度',
+                          style: TextStyle(fontSize: 11, color: cs.mutedForeground.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ShadTextField(
-                      controller: _maxTokensCtrl,
-                      labelText: '最大 Token',
-                      hintText: '2048',
-                      keyboardType: TextInputType.number,
-                    ),
-                  ),
-                ],
+                ),
               ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: ShadTextField(
-                      controller: _timeoutCtrl,
-                      labelText: '超时(秒)',
-                      hintText: '60',
-                      keyboardType: TextInputType.number,
+              if (_showAdvanced) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ShadTextField(
+                        controller: _temperatureCtrl,
+                        labelText: '温度',
+                        hintText: '0.2',
+                        keyboardType: TextInputType.number,
+                        helperText: '0 ~ 2',
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ShadTextField(
-                      controller: _dailyLimitCtrl,
-                      labelText: '每日额度',
-                      hintText: '100000',
-                      keyboardType: TextInputType.number,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ShadTextField(
+                        controller: _maxTokensCtrl,
+                        labelText: '最大 Token',
+                        hintText: '2048',
+                        keyboardType: TextInputType.number,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              ShadTextField(
-                controller: _concurrencyCtrl,
-                labelText: '并发数',
-                hintText: '3',
-                keyboardType: TextInputType.number,
-                helperText: '建议 1 ~ 16',
-              ),
-              const SizedBox(height: 12),
-              RssSheetGroup(
-                children: [
-                  RssSheetTile(
-                    title: const Text('启用 AI'),
-                    helper: const Text('关闭后 AI 助手不可用'),
-                    trailing: Switch(value: _enabled, onChanged: (v) => setState(() => _enabled = v)),
-                  ),
-                  RssSheetTile(
-                    title: const Text('允许写操作'),
-                    helper: const Text('当前建议保持关闭，AI 默认只读'),
-                    trailing: Switch(value: _allowWrite, onChanged: (v) => setState(() => _allowWrite = v)),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ShadTextField(
+                        controller: _timeoutCtrl,
+                        labelText: '超时(秒)',
+                        hintText: '60',
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ShadTextField(
+                        controller: _dailyLimitCtrl,
+                        labelText: '每日额度',
+                        hintText: '100000',
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ShadTextField(
+                  controller: _concurrencyCtrl,
+                  labelText: '并发数',
+                  hintText: '3',
+                  keyboardType: TextInputType.number,
+                  helperText: '建议 1 ~ 16',
+                ),
+              ],
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: Button.outline(
+        ],
+          ),
+        ),
+        Container(
+          padding: EdgeInsets.fromLTRB(mobile ? 12 : 16, 8, mobile ? 12 : 16, 10),
+          decoration: BoxDecoration(
+            color: appSurfaceColor(context, cs.background),
+            border: Border(top: BorderSide(color: cs.border, width: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Button.primary(
                 onPressed: _saving || _testing ? null : _save,
                 child: _saving
                     ? const SizedBox(width: 16, height: 16, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
                     : const Text('保存配置'),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Button.outline(
+              const SizedBox(width: 8),
+              Button.outline(
                 onPressed: _saving || _testing ? null : _test,
                 child: _testing
                     ? const SizedBox(width: 16, height: 16, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
                     : const Text('测试连接'),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Button.destructive(
+              const SizedBox(width: 8),
+              Button.destructive(
                 onPressed: _saving || _testing ? null : _restoreDefaults,
                 child: const Text('恢复默认'),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -1814,8 +2484,10 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
     if (_saving || !_validate()) return;
     setState(() => _saving = true);
     try {
+      // enabled / allowWriteActions 可能已在助手页头部修改，以 Provider 当前值为准
+      final current = ref.read(aiConfigProvider).value;
       final newConfig = AiConfig(
-        enabled: _enabled,
+        enabled: current?.enabled ?? _enabled,
         provider: _provider,
         baseUrl: _baseUrlCtrl.text.trim(),
         apiKey: _apiKeyCtrl.text.trim(),
@@ -1825,12 +2497,11 @@ class _ConfigTabState extends ConsumerState<_ConfigTab> {
         timeoutSeconds: int.tryParse(_timeoutCtrl.text.trim()) ?? 60,
         dailyTokenLimit: int.tryParse(_dailyLimitCtrl.text.trim()) ?? 100000,
         concurrency: int.tryParse(_concurrencyCtrl.text.trim()) ?? 3,
-        allowWriteActions: _allowWrite,
+        allowWriteActions: current?.allowWriteActions ?? _allowWrite,
       );
       final saved = await ref.read(aiConfigProvider.notifier).save(newConfig);
       if (!mounted) return;
       setState(() {
-        _apiKeyCtrl.text = '';
         _applyConfig(saved);
       });
       Toast.success('配置已保存');
